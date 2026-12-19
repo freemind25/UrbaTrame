@@ -111,6 +111,10 @@ Les parcelles ne sont affichées que si leurs limites sont présentes dans OpenS
 
 L’exemple intégré d’El Khroub permet de découvrir les analyses et les exports. Dans la configuration actuelle, les **46 analyses sont accessibles sans compte, code de licence ni quota**.
 
+## Sécurité
+
+Les pages partent avec une **politique de sécurité du contenu** (CSP) bloquante : scripts limités à l’origine du site (aucun script en ligne, aucun `eval`, permission WebAssembly seule), `object-src 'none'`, `base-uri` verrouillé, cadrage interdit hors du site, plus `nosniff`, `Referrer-Policy` et une `Permissions-Policy` qui coupe caméra, micro, paiement, USB, série et HID. Les aperçus Vercel gardent leur outil de commentaires. La politique, les mesures page par page et ce qu’elle ne protège **pas** sont dans [docs/SECURITE-CSP.md](docs/SECURITE-CSP.md).
+
 ## Documentation
 
 - [Rapport de présentation](docs/UrbaTrame_Rapport_de_presentation.docx) · [Notice d’utilisation](docs/UrbaTrame_Notice_d_utilisation.docx)
@@ -120,7 +124,7 @@ L’exemple intégré d’El Khroub permet de découvrir les analyses et les exp
 - [Visualisation 3D](docs/VUE3D.md) · [Comparaison fonctionnelle archiMap](docs/ANALYSE-ARCHIMAP.md)
 - [Données, sources et attribution](docs/DONNEES.md)
 - [API](docs/API.md)
-- [Déploiement](docs/DEPLOIEMENT.md) · [Vercel](docs/VERCEL.md)
+- [Déploiement](docs/DEPLOIEMENT.md) · [Vercel](docs/VERCEL.md) · [Sécurité du contenu (CSP)](docs/SECURITE-CSP.md)
 
 ## Licence
 

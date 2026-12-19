@@ -5,6 +5,17 @@ versionnage [SemVer](https://semver.org/lang/fr/).
 
 ## [Non publié]
 
+### Sécurité — politique de sécurité du contenu (CSP) posée et mesurée
+
+Traite le constat **UT-SEC-04** de l'audit du 18/10/2026 (« en-têtes de sécurité de navigateur incomplets »), en bloquant dès le premier déploiement : la politique a été mesurée avant d'être posée (inventaire statique, puis console de chaque page), pas seulement proposée.
+
+- **Une seule source**, `server/security-headers.mjs`, appliquée par le serveur Node (`server/http.mjs`, fichiers statiques **et** réponses JSON) et recopiée dans le bloc `headers` de `vercel.json` ; **6 tests** (`test/security-headers.test.mjs`) comparent les deux textes caractère par caractère et vérifient que les garde-fous n'ont pas été retirés.
+- **`script-src 'self'` sans `'unsafe-inline'` ni `'unsafe-eval'`** : c'est possible parce que les 10 pages ne contiennent **aucun** `<script>` en ligne, aucun `on*=`, aucun `eval`, et que les trois scripts créés à l'exécution sont same-origin. `'wasm-unsafe-eval'` reste, pour SQLite/WASM (`vendor/sql.js`) et Terrio — vérifié : `SELECT 42` passe, et aucune permission d'exécution JS n'est accordée.
+- **`object-src 'none'`, `base-uri 'self'`, `form-action 'self'`, `frame-ancestors 'self'`**, plus `nosniff`, `Referrer-Policy`, `Permissions-Policy` (caméra, micro, paiement, USB, série, HID coupés) et `X-Frame-Options`. HSTS sur Vercel seulement.
+- **Aperçus Vercel préservés** : `https://vercel.live` est autorisé pour les scripts, les connexions et les cadres — sans quoi l'outil de commentaires des aperçus disparaît.
+- **Mesures** : 10 pages chargées sous CSP bloquante → **0 violation, 0 requête échouée** ; sonde active → script same-origin chargé, WASM `ok 42`, Worker créé, tuile OSM autorisée, **image vers un hôte non autorisé bloquée**, `fetch` same-origin et `fetch(blob:)` OK. Deux réglages ajoutés **après** mesure : `blob:`/`data:` dans `connect-src` (la relecture d'un export échouait) et `vercel.live`.
+- Ce que la politique ne fait pas est écrit : `connect-src` laisse passer `https:`/`wss:` parce que l'atelier S5 accepte un endpoint LLM saisi par l'utilisateur et que les miroirs Overpass changent sans redéploiement. Détail et tableau des mesures dans `docs/SECURITE-CSP.md`.
+
 ### Ajouté — « Mise au net » : DXF et glTF texte en entrée, calage dans la parcelle
 
 - **DXF en entrée.** Deux écritures seulement portent de la 3D dans un DXF, et ce sont elles qui entrent : les **`3DFACE`** (le maillage tel qu'exporté par SketchUp, AutoCAD ou ArchiCAD, altitude comprise) et les **contours fermés** — polylignes `LWPOLYLINE`/`POLYLINE` — **extrudés** sur une hauteur indiquée dans le panneau, parce qu'un DXF de plan ne porte aucune hauteur de bâtiment. Le reste (lignes ouvertes, points, textes) ne fait pas une maquette : c'est compté et annoncé, jamais extrudé au hasard. `parseDxfText` a été **étendu sans être réécrit** : il conserve l'altitude (code 38 d'une polyligne, code 30 d'un sommet) et lit les `3DFACE`, qu'il jetait.
