@@ -5,6 +5,14 @@ versionnage [SemVer](https://semver.org/lang/fr/).
 
 ## [Non publié]
 
+### Ajouté — « Mise au net » : DXF et glTF texte en entrée, calage dans la parcelle
+
+- **DXF en entrée.** Deux écritures seulement portent de la 3D dans un DXF, et ce sont elles qui entrent : les **`3DFACE`** (le maillage tel qu'exporté par SketchUp, AutoCAD ou ArchiCAD, altitude comprise) et les **contours fermés** — polylignes `LWPOLYLINE`/`POLYLINE` — **extrudés** sur une hauteur indiquée dans le panneau, parce qu'un DXF de plan ne porte aucune hauteur de bâtiment. Le reste (lignes ouvertes, points, textes) ne fait pas une maquette : c'est compté et annoncé, jamais extrudé au hasard. `parseDxfText` a été **étendu sans être réécrit** : il conserve l'altitude (code 38 d'une polyligne, code 30 d'un sommet) et lit les `3DFACE`, qu'il jetait.
+- **glTF texte (`.gltf`) à tampons embarqués** — l'écriture « Embedded » de Blender et des convertisseurs en ligne. Le cœur glTF (document + bloc binaire) est partagé avec le GLB (`trianglesDeDocument`), donc un `.gltf` et un `.glb` du même modèle donnent exactement les mêmes triangles. Un `.gltf` qui renvoie à des `.bin` externes est refusé avec le conseil d'exporter en `.glb`.
+- **Caler dans la parcelle** : un bouton calcule une échelle, une rotation et un centre pour que la maquette **tienne dans la parcelle dessinée ou importée** (marge 6 %), son plus grand côté suivant le plus long côté de la parcelle. Ce sont des **propositions écrites dans les champs**, donc corrigeables — la planche continue d'écrire l'échelle retenue. Sans parcelle, le bouton le dit au lieu de deviner.
+- **12 tests de plus** (`test/mise-au-net.test.mjs` : 149) : lecture d'une `3DFACE` à quatre coins dont le dernier répète le troisième, altitude d'une polyligne, extrusion, entités sans volume, DXF sans volume refusé, `.gltf` embedded et `.gltf` externe refusé, équivalence `.gltf`/`.glb`, axe de parcelle, calage (marge, parcelle allongée nord-sud, maquette en portrait, cas impossibles). Suite complète à **1 160 tests**.
+- Vérifié au navigateur : `vol.gltf` → 12 triangles, 40 × 24 × 12 m ; `ilot.dxf` → 1 face 3D + 1 contour extrudé à 9 m, 70 × 20 × 9 m ; parcelle GeoJSON de 120 × 90 m → **calage à 105,6 × 30,2 m, rotation 0°**, maquette dessinée dans la parcelle et reprise dans le PDF (1 345 tracés) ; 0 erreur JS.
+
 ### Corrigé — « Mise au net » : la zone d'étude se choisit (et existe même sans réseau)
 
 Signalé en usage : après une recherche de localité, impossible de choisir le périmètre étudié. Deux causes, toutes deux réelles.
@@ -52,8 +60,7 @@ l'éditeur ; seuls les manques qui ont un sens en Algérie ont été repris.
 
 ### Reste à faire, dit franchement
 
-- **DXF en entrée** pour une maquette : le lecteur DXF du dépôt existe (`parseDxfText`), mais un DXF de plan n'est pas un maillage — il faudrait extruder des polylignes fermées, avec une hauteur que le fichier ne porte pas. Non repris.
-- **IFC en entrée**, **glTF texte** (`.gltf`) et **Rhino `.3dm`** : hors de portée ou sans lecteur (voir `docs/MISE-AU-NET.md`).
+- **IFC en entrée** et **Rhino `.3dm`** : hors de portée ou sans lecteur (voir `docs/MISE-AU-NET.md`). Un **maillage polyface DXF** (POLYLINE 64) et les **blocs** DXF ne sont pas encore lus.
 - **Géoréférencement d'une maquette importée** : l'échelle et la position sont décidées par l'utilisateur ; rien ne les déduit d'un fichier.
 - **Cadastre, orthophoto** : sans donnée disponible en Algérie (voir `docs/MISE-AU-NET.md`).
 

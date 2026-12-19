@@ -95,18 +95,20 @@
         dessiné sur une image géoréférencée, projet enregistré ici, ou extrait d’Altiplan.</p>
       <label class="man-field">Fichier
         <input id="man-import-file" type="file"
-          accept=".json,.geojson,.txt,.obj,.glb,application/json,application/geo+json">
+          accept=".json,.geojson,.txt,.obj,.glb,.gltf,.dxf,application/json,application/geo+json">
       </label>
       <button id="man-import" class="man-btn">Importer le fichier</button>
       <p id="man-import-state" class="man-state" role="status" aria-live="polite">
         GeoJSON (parcelle ou centre) · projet Mise au net · extrait Altiplan ·
-        maquette OBJ ou GLB.</p>
+        maquette OBJ, GLB, glTF ou DXF.</p>
 
       <details id="man-maquette" class="man-sub">
         <summary>Maquette du projet (OBJ, GLB)</summary>
         <p class="man-hint">Un maillage fait ailleurs — SketchUp, Rhino, Blender, Revit exporté
           en glTF — que l’on pose <em>dans</em> le site. L’échelle n’est pas devinée : elle est
-          décidée ici, et la planche écrit laquelle. Ni IFC ni <code>.3dm</code> en entrée.</p>
+          décidée ici, et la planche écrit laquelle. <b>DXF</b> : les faces 3D sont lues telles
+          quelles, les contours fermés sont extrudés sur la hauteur indiquée ci-dessous.
+          Ni IFC ni <code>.3dm</code> en entrée.</p>
         <div id="man-maquette-outils" hidden>
           <div class="man-grid2">
             <label class="man-field">1 unité du fichier =
@@ -121,10 +123,16 @@
             <label class="man-field">décalage Y (m) <input id="man-mq-dy" type="number" step="any" value="0"></label>
             <label class="man-field">centre X dans le site (m) <input id="man-mq-cx" type="number" step="any" value="0"></label>
             <label class="man-field">centre Y dans le site (m) <input id="man-mq-cy" type="number" step="any" value="0"></label>
+            <label class="man-field">DXF : hauteur d’extrusion (m)
+              <input id="man-mq-extrusion" type="number" step="any" min="0.1" value="3"></label>
           </div>
           <div class="man-btns2">
-            <button id="man-mq-apply" class="man-btn">Recaler</button>
-            <button id="man-mq-remove" class="man-btn">Retirer la maquette</button>
+            <button id="man-mq-apply" class="man-btn man-btn-primary">Recaler</button>
+            <button id="man-mq-fit" class="man-btn"
+              title="Échelle, rotation et centre calculés pour tenir dans la parcelle dessinée">Caler dans la parcelle</button>
+          </div>
+          <div class="man-btns2">
+            <button id="man-mq-remove" class="man-btn man-btn-small">Retirer la maquette</button>
           </div>
         </div>
         <p id="man-mq-state" class="man-state" role="status" aria-live="polite"></p>
@@ -356,6 +364,6 @@
 <div id="man-toast" class="man-toast" role="status" aria-live="polite"></div>
 
 <script src="/js/atelier/engine.js?v=20261108bot1"></script>
-<script type="module" src="/js/mise-au-net/page.mjs?v=20261126man7"></script>
+<script type="module" src="/js/mise-au-net/page.mjs?v=20261126man8"></script>
 </body>
 </html>

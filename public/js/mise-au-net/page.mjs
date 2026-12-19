@@ -21,7 +21,8 @@ import { soleilDeSite, legendeSoleil } from './soleil.mjs';
 import { modeleDeScene } from './modele3d.mjs';
 import { dxfMiseAuNet } from './export-dxf.mjs';
 import {
-  trianglesOBJ, trianglesGLB, mesurerMaquette, recalerMaquette, avertissementEchelle
+  trianglesOBJ, trianglesGLB, trianglesGLTF, trianglesDXF,
+  mesurerMaquette, recalerMaquette, calerSurParcelle, avertissementEchelle
 } from './maquette-importee.mjs';
 import { plancheVersPdf } from './pdf.mjs';
 import {
@@ -518,11 +519,7 @@ async function importerFichier() {
 
   /* 0. maquette du projet : c'est un maillage, pas un projet — on la reconnaît
      à son extension avant d'essayer d'y lire du JSON. */
-  if (/\.(obj|glb)$/i.test(fichier.name)) { await importerMaquette(fichier); return; }
-  if (/\.gltf$/i.test(fichier.name)) {
-    etatImport('glTF texte (.gltf) non pris en charge : exportez en .glb depuis votre modeleur.');
-    return;
-  }
+  if (/\.(obj|glb|gltf|dxf)$/i.test(fichier.name)) { await importerMaquette(fichier); return; }
 
   /* 1. projet Mise au net */
   const projet = lireProjet(texte);
@@ -630,11 +627,32 @@ function empreinteDe(nom, triangles) {
 }
 
 async function importerMaquette(fichier) {
-  let lu;
+  const nom = fichier.name;
+  let lu, lecture = '';
   try {
-    lu = /\.glb$/i.test(fichier.name)
-      ? trianglesGLB(await fichier.arrayBuffer(), { fileName: fichier.name })
-      : trianglesOBJ(await fichier.text(), { fileName: fichier.name });
+    if (/\.glb$/i.test(nom)) {
+      lu = trianglesGLB(await fichier.arrayBuffer(), { fileName: nom });
+      lecture = 'glTF binaire';
+    } else if (/\.gltf$/i.test(nom)) {
+      lu = trianglesGLTF(await fichier.text(), { fileName: nom });
+      lecture = 'glTF texte (tampons embarqués)';
+    } else if (/\.dxf$/i.test(nom)) {
+      const extrusion = Number($('#man-mq-extrusion')?.value) || 3;
+      lu = trianglesDXF(await fichier.text(), { hauteur: extrusion, fileName: nom });
+      lecture = `DXF : ${lu.faces3d} face(s) 3D`
+        + (lu.polylignes
+          ? ` · ${lu.polylignes} contour(s) fermé(s) extrudé(s) à ${lu.hauteur} m`
+          : '')
+        + (lu.ignorees ? ` · ${lu.ignorees} entité(s) sans volume ignorée(s)` : '');
+      if (!lu.faces3d && !lu.polylignes) {
+        etatImport('DXF sans 3DFACE ni contour fermé : un plan DXF n’a pas de volume. '
+          + 'Exportez la maquette en OBJ ou GLB, ou dessinez des contours fermés et donnez-leur une hauteur.');
+        return;
+      }
+    } else {
+      lu = trianglesOBJ(await fichier.text(), { fileName: nom });
+      lecture = 'OBJ';
+    }
   } catch (error) {
     etatImport(`Maquette illisible : ${error.message}`);
     return;
@@ -643,6 +661,7 @@ async function importerMaquette(fichier) {
     etatImport('Maquette sans triangle exploitable : maillage vide, ou faces seulement (OBJ de points).');
     return;
   }
+  etat.maquetteLecture = lecture;
   etat.importeeBrute = lu.triangles;
   etat.importeeNom = fichier.name;
   const empreinte = empreinteDe(fichier.name, lu.triangles);
@@ -662,8 +681,9 @@ async function importerMaquette(fichier) {
     });
   }
   appliquerMaquette(memo
-    ? `Maquette « ${fichier.name} » reconnue : les réglages du projet sont réappliqués.`
-    : `Maquette « ${fichier.name} » lue : ${lu.triangles.length.toLocaleString('fr-FR')} triangles.`);
+    ? `Maquette « ${fichier.name} » reconnue (${lecture}) : les réglages du projet sont réappliqués.`
+    : `Maquette « ${fichier.name} » lue (${lecture}) : `
+      + `${lu.triangles.length.toLocaleString('fr-FR')} triangles.`);
 }
 
 /* Le recalage est la seule opération qui pose la maquette dans le site : il ne
@@ -706,6 +726,31 @@ function appliquerMaquette(prefixe = '') {
     + (etat.ctx ? '' : ' · chargez le site (étape 1) pour la voir sur la planche'));
   etatImport(prefixe || `Maquette « ${etat.maquetteInfo.nom} » recalée.`);
   if (etat.ctx) afficher();
+}
+
+/* Calage dans la parcelle : une échelle, une rotation et un centre proposés,
+   écrits dans les champs — donc corrigeables. Rien n'est appliqué en cachette. */
+function calerMaquetteSurParcelle() {
+  if (!etat.importeeBrute?.length) { etatImport('Importez d’abord une maquette.'); return; }
+  if (!Array.isArray(etat.parcelle) || etat.parcelle.length < 3) {
+    etatImport('Aucune parcelle : dessinez-la sur la planche (étape 3) ou importez un GeoJSON, '
+      + 'puis « Caler dans la parcelle » posera la maquette dedans.');
+    return;
+  }
+  const calage = calerSurParcelle(etat.importeeBrute, etat.parcelle, { marge: 0.06, aligner: true });
+  if (!calage) { etatImport('Calage impossible : parcelle sans surface exploitable.'); return; }
+  remplirChampsMaquette({
+    unite: calage.echelle,
+    hauteurCible: 0,
+    altitude: Number($('#man-mq-alt').value) || (etat.ctx ? Math.round(altitudeCentre(etat.ctx) ?? 0) : 0),
+    rotation: calage.rotation,
+    decalage: [0, 0],
+    centre: calage.centre
+  });
+  appliquerMaquette(`Calage dans la parcelle : ${Math.round(calage.parcelleLargeur)} × `
+    + `${Math.round(calage.parcelleProfondeur)} m, maquette à `
+    + `${(calage.largeur * calage.echelle).toFixed(1)} × ${(calage.profondeur * calage.echelle).toFixed(1)} m, `
+    + `rotation ${Math.round(calage.rotation)}°.`);
 }
 
 function retirerMaquette() {
@@ -1299,6 +1344,10 @@ for (const id of CHAMPS_MQ) {
 }
 $('#man-mq-apply')?.addEventListener('click', () => appliquerMaquette());
 $('#man-mq-remove')?.addEventListener('click', retirerMaquette);
+$('#man-mq-fit')?.addEventListener('click', calerMaquetteSurParcelle);
+$('#man-mq-extrusion')?.addEventListener('change', () => {
+  if (/\.dxf$/i.test(etat.importeeNom || '')) etatImport('Hauteur d’extrusion modifiée : réimportez le DXF pour l’appliquer.');
+});
 
 $('#man-search').addEventListener('input', surRecherche);
 $('#man-search').addEventListener('focus', chargerLieux);

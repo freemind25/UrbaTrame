@@ -247,14 +247,31 @@ l'altitude — dans cet ordre, ce qui évite qu'une rotation déplace la base.
 La rotation du plan (voir plus haut) s'ajoute ensuite par-dessus, comme pour
 toutes les autres couches : la maquette n'a pas de nord à elle.
 
-**Lecture des fichiers.** L'OBJ et le GLB passent par les lecteurs d'Altiplan
-(`parseObjText`, `parseGlb`), complétés ici par un lecteur glTF 2.0 qui **suit
-la hiérarchie des nœuds** (matrices, quaternions, échelles) et les accessors
-indexés — le lecteur d'Altiplan ne lit que le premier maillage, sans
-transformation, ce qui suffit pour un aperçu mais pas pour un recalage.
-Les faces polygonales (quads des exportateurs) sont triangulées en éventail ;
-les primitives qui ne sont pas des triangles sont ignorées. Plafond :
+**Lecture des fichiers.** Quatre écritures entrent, toutes ramenées à des
+triangles :
+
+| Entrée | Ce qu'on lit | Ce qu'on ne lit pas |
+|---|---|---|
+| **OBJ** | sommets et faces, quads triangulés en éventail | points, lignes, matériaux, textures |
+| **GLB** | glTF 2.0 binaire, **hiérarchie des nœuds** (matrices, quaternions, échelles), accessors indexés | animations, squelettes, matériaux |
+| **glTF texte** (`.gltf`) | même chose, tampons **embarqués en `data:` URI** (l'écriture « Embedded » de Blender) | `.gltf` qui renvoie à des `.bin` externes → exporter en `.glb` |
+| **DXF** | **3DFACE** telles quelles, et **contours fermés** extrudés sur la hauteur indiquée (un DXF de plan ne porte aucune hauteur de bâtiment) | lignes ouvertes, points, textes, blocs |
+
+L'OBJ et le GLB passent par les lecteurs d'Altiplan (`parseObjText`, `parseGlb`),
+complété pour le GLB par un lecteur qui **suit la hiérarchie des nœuds** — le
+lecteur d'Altiplan ne lit que le premier maillage, sans transformation, ce qui
+suffit pour un aperçu mais pas pour un recalage. `parseDxfText` a été étendu
+**sans le réécrire** : il conserve désormais l'altitude (code 38 d'une
+polyligne, code 30 d'un sommet) et lit les `3DFACE`, qu'il ignorait. Les
+primitives qui ne sont pas des triangles sont ignorées. Plafond :
 **120 000 triangles**.
+
+**Caler dans la parcelle.** Un bouton propose une échelle, une rotation et un
+centre calculés pour que la maquette **tienne dans la parcelle dessinée**
+(marge de 6 %), son plus grand côté suivant le plus long côté de la parcelle.
+Ce sont des propositions : elles atterrissent dans les champs, où elles se
+corrigent, et la planche écrit ce qui a servi. Sans parcelle, le bouton le dit
+au lieu de deviner.
 
 **Ce que la maquette devient** — elle est une couche du projet, pas un dessin
 collé :
@@ -407,15 +424,15 @@ noyau.
 - `public/js/mise-au-net/export-dxf.mjs` — DXF de la planche ;
 - `public/js/mise-au-net/site.mjs` — localités, carte, lecture des fichiers ;
 - `public/js/mise-au-net/perimetre.mjs` — la zone d'étude : bornes, résumé chiffré, échelle, rayon dessinable ;
-- `public/js/mise-au-net/maquette-importee.mjs` — lecture OBJ/GLB, recalage, empreinte d'une maquette importée ;
+- `public/js/mise-au-net/maquette-importee.mjs` — lecture OBJ / GLB / glTF texte / DXF, recalage, calage dans la parcelle, empreinte d'une maquette importée ;
 - `public/js/mise-au-net/pdf.mjs` — traduction de la planche SVG en PDF vectoriel à l'échelle ;
 - `public/js/mise-au-net/page.mjs` — câblage de l'interface ;
 - `public/data/communes-dz.json` (374 Ko), `public/data/carte-algerie.json` (15 Ko) — ressources locales ;
-- `test/mise-au-net.test.mjs` — 137 tests hors ligne (planche, vues, maquette, exports, import, maquette importée, PDF).
+- `test/mise-au-net.test.mjs` — 149 tests hors ligne (planche, vues, maquette, exports, import, maquette importée, PDF).
 
 ```bash
 node --test test/mise-au-net.test.mjs
-npm test          # suite complète : 1 148 tests
+npm test          # suite complète : 1 160 tests
 ```
 
 ## Limites, écrites sur la planche

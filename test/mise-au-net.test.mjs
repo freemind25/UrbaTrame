@@ -28,8 +28,9 @@ import {
   lireGeoJSON, lireProjet, ecrireProjet, lireExtrait, estEnDegres, formeSauvee
 } from '../public/js/mise-au-net/site.mjs';
 import {
-  trianglesOBJ, trianglesDeFaces, matriceDeNoeud, trianglesGLB,
-  mesurerMaquette, recalerMaquette, empreinteMaquette, avertissementEchelle, MAX_TRIANGLES
+  trianglesOBJ, trianglesDeFaces, matriceDeNoeud, trianglesGLB, trianglesGLTF,
+  trianglesDeDocument, trianglesDXF, mesurerMaquette, recalerMaquette,
+  empreinteMaquette, avertissementEchelle, axeDeParcelle, calerSurParcelle, MAX_TRIANGLES
 } from '../public/js/mise-au-net/maquette-importee.mjs';
 import { plancheVersPdf, largeurHelvetica } from '../public/js/mise-au-net/pdf.mjs';
 import {
@@ -38,6 +39,7 @@ import {
 } from '../public/js/mise-au-net/perimetre.mjs';
 import { descriptionMaquette } from '../public/js/mise-au-net/planche.mjs';
 import { normaliser } from '../public/js/atelier/osm-data.mjs';
+import { parseDxfText } from '../public/js/atelier/local-layers.mjs';
 import fs from 'node:fs';
 
 loadKernel();
@@ -1599,5 +1601,241 @@ describe('zone d’étude · une emprise sans fond reste une emprise', () => {
     assert.equal(petit.scale, 2500);
     assert.equal(grand.scale, 10000);
     assert.ok(petit.emprise[0] < grand.emprise[0]);
+  });
+});
+
+
+/* ═══════════════ maquette : DXF, glTF texte, calage dans la parcelle ═══════════════ */
+
+/* DXF minimal mais réel : une 3DFACE (quad dont le 4e coin répète le 3e, la
+   convention des triangles), une LWPOLYLINE fermée à l'altitude 2,5, une LINE
+   et un POINT qui ne font pas de volume. */
+const DXF_ESSAI = `0
+SECTION
+2
+ENTITIES
+0
+3DFACE
+8
+BATI
+10
+0
+20
+0
+30
+0
+11
+10
+21
+0
+31
+0
+12
+10
+22
+5
+32
+3
+13
+10
+23
+5
+33
+3
+0
+LWPOLYLINE
+8
+BATI
+90
+4
+70
+1
+38
+2.5
+10
+0
+20
+0
+10
+20
+20
+0
+10
+20
+20
+10
+10
+0
+20
+10
+0
+LINE
+8
+AXE
+10
+0
+20
+0
+11
+5
+21
+5
+0
+POINT
+8
+PT
+10
+3
+20
+3
+0
+ENDSEC
+0
+EOF`;
+
+describe('maquette · DXF en entrée', () => {
+  test('les faces 3D et l’altitude des polylignes sont lues', () => {
+    const lu = parseDxfText(DXF_ESSAI);
+    const faces = lu.entities.filter(e => e.kind === 'face3d');
+    assert.equal(faces.length, 1);
+    assert.equal(faces[0].pts3.length, 3);                 // 4e coin répété → triangle
+    assert.deepEqual(faces[0].pts3[2], [10, 5, 3]);        // l'altitude est conservée
+    const poly = lu.entities.find(e => e.kind === 'poly');
+    assert.equal(poly.z, 2.5);                             // code 38
+    assert.equal(poly.pts.length, 4);
+  });
+
+  test('les faces 3D deviennent des triangles, les contours sont extrudés', () => {
+    const r = trianglesDXF(DXF_ESSAI, { hauteur: 6 });
+    assert.equal(r.faces3d, 1);
+    assert.equal(r.polylignes, 1);
+    assert.equal(r.ignorees, 2);                           // la LINE et le POINT
+    assert.equal(r.hauteur, 6);
+    /* 1 triangle de face + 4 murs (2 triangles) + 2 triangles de toiture */
+    assert.equal(r.triangles.length, 1 + 8 + 2);
+    const m = mesurerMaquette(r.triangles);
+    assert.equal(m.largeur, 20);
+    assert.equal(m.profondeur, 10);
+    assert.equal(m.min[2], 0);
+    assert.equal(m.max[2], 8.5);                           // 2,5 + 6 m d'extrusion
+  });
+
+  test('une hauteur d’extrusion absurde retombe sur 3 m', () => {
+    assert.equal(trianglesDXF(DXF_ESSAI, { hauteur: 0 }).hauteur, 3);
+    assert.equal(trianglesDXF(DXF_ESSAI, { hauteur: -5 }).hauteur, 3);
+  });
+
+  test('un DXF sans volume ne prétend pas être une maquette', () => {
+    const plan = "0\nSECTION\n2\nENTITIES\n0\nLINE\n10\n0\n20\n0\n11\n5\n21\n5\n0\nENDSEC\n0\nEOF\n";
+    const r = trianglesDXF(plan);
+    assert.equal(r.triangles.length, 0);
+    assert.equal(r.faces3d, 0);
+    assert.equal(r.polylignes, 0);
+    assert.equal(r.ignorees, 1);
+  });
+});
+
+describe('maquette · glTF texte', () => {
+  const docGltf = (uriTampon) => ({
+    asset: { version: '2.0' },
+    scene: 0,
+    scenes: [{ nodes: [0] }],
+    nodes: [{ mesh: 0, translation: [100, 0, 0] }],
+    meshes: [{ primitives: [{ attributes: { POSITION: 0 }, indices: 1, mode: 4 }] }],
+    accessors: [
+      { bufferView: 0, componentType: 5126, count: 3, type: 'VEC3' },
+      { bufferView: 1, componentType: 5123, count: 3, type: 'SCALAR' }
+    ],
+    bufferViews: [
+      { buffer: 0, byteOffset: 0, byteLength: 36 },
+      { buffer: 0, byteOffset: 36, byteLength: 6 }
+    ],
+    buffers: [{ byteLength: 42, uri: uriTampon }]
+  });
+  const tampon = () => {
+    const bin = Buffer.alloc(42);
+    [[0, 0, 0], [10, 0, 0], [0, 10, 0]].forEach((p, i) =>
+      p.forEach((v, c) => bin.writeFloatLE(v, i * 12 + c * 4)));
+    [0, 1, 2].forEach((v, i) => bin.writeUInt16LE(v, 36 + i * 2));
+    return bin;
+  };
+
+  test('un .gltf « embedded » (tampon en data URI) se lit comme un .glb', () => {
+    const uri = 'data:application/octet-stream;base64,' + tampon().toString('base64');
+    const lu = trianglesGLTF(JSON.stringify(docGltf(uri)), { fileName: 'villa.gltf' });
+    assert.equal(lu.triangles.length, 1);
+    assert.deepEqual(lu.triangles[0][1], [110, 0, 0]);      // transformation du nœud appliquée
+    assert.equal(lu.fileName, 'villa.gltf');
+  });
+
+  test('un .gltf à tampon externe est refusé avec un conseil utile', () => {
+    assert.throws(() => trianglesGLTF(JSON.stringify(docGltf('scene.bin'))), /\.glb/);
+    assert.throws(() => trianglesGLTF('pas du json'), /glTF illisible/);
+    assert.throws(() => trianglesGLTF(JSON.stringify({ asset: { version: '2.0' } })), /sans tampon/);
+  });
+
+  test('le cœur commun donne le même résultat que le GLB', () => {
+    const bin = tampon();
+    const doc = docGltf('');
+    const viaDocument = trianglesDeDocument(doc, new Uint8Array(bin));
+    const viaGlb = trianglesGLB(glbDeTest());
+    assert.equal(viaDocument.triangles.length, viaGlb.triangles.length);
+    assert.deepEqual(viaGlb.triangles[0][1], [10, 0, 0]);
+  });
+});
+
+describe('maquette · calage dans la parcelle', () => {
+  const maquette = () => trianglesOBJ('v 0 0 0\nv 20 0 0\nv 20 10 0\nv 0 10 0\nv 0 0 8\nf 1 2 3 4\n').triangles;
+
+  test('l’axe d’une parcelle est son plus long côté', () => {
+    assert.equal(axeDeParcelle([[0, 0], [100, 0], [100, 50], [0, 50]]), 0);
+    assert.equal(axeDeParcelle([[0, 0], [0, 80], [30, 80], [30, 0]]), 90);
+    assert.equal(axeDeParcelle([[0, 0], [50, 50]]), null);
+    assert.equal(axeDeParcelle([]), null);
+  });
+
+  test('la maquette tient dans la parcelle, avec sa marge', () => {
+    const parcelle = [[0, 0], [100, 0], [100, 100], [0, 100]];
+    const calage = calerSurParcelle(maquette(), parcelle, { marge: 0.06 });
+    assert.deepEqual(calage.centre, [50, 50]);
+    assert.ok(Math.abs(calage.echelle - 4.4) < 1e-9, `échelle ${calage.echelle}`);
+    /* appliqué, cela donne une maquette de 88 × 44 m dans une parcelle de 100 */
+    const pose = recalerMaquette(maquette(), {
+      centre: calage.centre, echelle: calage.echelle, rotationDeg: calage.rotation
+    });
+    assert.equal(Math.round(pose.stats.largeur), 88);
+    assert.equal(Math.round(pose.stats.profondeur), 44);
+    assert.ok(pose.stats.min[0] > 0 && pose.stats.max[0] < 100);
+    assert.ok(pose.stats.min[1] > 0 && pose.stats.max[1] < 100);
+  });
+
+  test('la maquette suit l’axe de la parcelle', () => {
+    /* parcelle allongée nord-sud : le grand côté de la maquette doit tourner */
+    const parcelle = [[0, 0], [0, 120], [40, 120], [40, 0]];
+    const calage = calerSurParcelle(maquette(), parcelle);
+    assert.equal(Math.round(calage.rotation), 270);          // −90° ramené dans [0, 360)
+    const pose = recalerMaquette(maquette(), {
+      centre: calage.centre, echelle: calage.echelle, rotationDeg: calage.rotation
+    });
+    /* tournée, la maquette est plus longue nord-sud que est-ouest */
+    assert.ok(pose.stats.profondeur > pose.stats.largeur);
+    assert.ok(pose.stats.profondeur <= 120 * 0.9);
+  });
+
+  test('une maquette en portait se tourne dans l’autre sens', () => {
+    const portrait = trianglesOBJ('v 0 0 0\nv 10 0 0\nv 10 40 0\nv 0 40 0\nf 1 2 3 4\n').triangles;
+    const calage = calerSurParcelle(portrait, [[0, 0], [200, 0], [200, 80], [0, 80]]);
+    assert.equal(Math.round(calage.rotation), 90);
+    const pose = recalerMaquette(portrait, {
+      centre: calage.centre, echelle: calage.echelle, rotationDeg: calage.rotation
+    });
+    assert.ok(pose.stats.largeur > pose.stats.profondeur);
+  });
+
+  test('sans parcelle ou sans maquette, aucun calage n’est inventé', () => {
+    assert.equal(calerSurParcelle(maquette(), []), null);
+    assert.equal(calerSurParcelle(maquette(), [[0, 0], [10, 0]]), null);
+    assert.equal(calerSurParcelle([], [[0, 0], [10, 0], [10, 10]]), null);
+    assert.equal(calerSurParcelle(maquette(), [[0, 0], [0, 0], [0, 0]]), null);
   });
 });

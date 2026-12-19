@@ -453,8 +453,11 @@ export function convexHull2D(pts) {
 }
 
 /* DXF ASCII (R12+) : lecture en flux de couples (code, valeur). Entités
-   retenues : LINE, LWPOLYLINE (fermée ou non), POLYLINE + VERTEX/SEQEND, POINT.
-   Chaque entité : { kind: 'line'|'poly'|'point', layer, pts?, ferme?, pos? }. */
+   retenues : LINE, LWPOLYLINE (fermée ou non), POLYLINE + VERTEX/SEQEND, POINT,
+   et **3DFACE** (le seul moyen dont dispose un DXF pour porter un maillage 3D).
+   Chaque entité : { kind: 'line'|'poly'|'point'|'face3d', layer, pts?, ferme?,
+   pos?, z?, pts3? }. L'altitude (code 38 d'une polyligne, code 30 d'un sommet)
+   est conservée : sans elle, une maquette DXF s'écraserait au sol. */
 export function parseDxfText(text, { fileName = 'reference.dxf' } = {}) {
   if (typeof text !== 'string' || !text.trim()) fail('EMPTY_FILE');
   if (text.length > MAX_IMPORT_BYTES) fail('FILE_TOO_LARGE');
@@ -469,12 +472,17 @@ export function parseDxfText(text, { fileName = 'reference.dxf' } = {}) {
   const num = v => { const n = parseFloat(v); return Number.isFinite(n) ? n : 0; };
   const groupesDe = () => {
     const g = {};
+    /* 10..13 : les quatre coins d'une 3DFACE (et les extrémités d'une LINE) ;
+       30..33 : leurs altitudes respectives. Non stockés ailleurs, ils ne
+       changent rien aux entités déjà lues. */
     for (const [c, v] of groupes) {
       if (c === 8) g.layer = v;
       else if (c === 70) g.f70 = num(v);
       else if (c === 90) g.count = num(v);
-      else if (c === 10 || c === 11) (g.x = g.x || []).push(num(v));
-      else if (c === 20 || c === 21) (g.y = g.y || []).push(num(v));
+      else if (c >= 10 && c <= 13) (g.x = g.x || []).push(num(v));
+      else if (c >= 20 && c <= 23) (g.y = g.y || []).push(num(v));
+      else if (c >= 30 && c <= 33) (g.z = g.z || []).push(num(v));
+      else if (c === 38) g.elevation = num(v);
     }
     return g;
   };
@@ -487,11 +495,24 @@ export function parseDxfText(text, { fileName = 'reference.dxf' } = {}) {
     else if (courant === 'LWPOLYLINE' && g.x?.length >= 2) {
       const pts = g.x.map((x, i) => [x, g.y[i] ?? 0]);
       const ferme = (g.f70 & 1) === 1;
-      entities.push({ kind: ferme ? 'poly' : 'line', layer, pts, ferme });
+      entities.push({ kind: ferme ? 'poly' : 'line', layer, pts, ferme, z: g.elevation ?? 0 });
+    } else if (courant === '3DFACE' && g.x?.length >= 3) {
+      /* Un triangle est souvent écrit comme une 3DFACE à quatre coins dont le
+         quatrième répète le troisième : on le reconnaît et on le retire. */
+      const pts3 = g.x.map((x, i) => [x, g.y[i] ?? 0, g.z?.[i] ?? 0]);
+      if (pts3.length >= 4
+        && pts3[3][0] === pts3[2][0] && pts3[3][1] === pts3[2][1] && pts3[3][2] === pts3[2][2]) {
+        pts3.pop();
+      }
+      entities.push({ kind: 'face3d', layer, pts3 });
     } else if (courant === 'POLYLINE') {
-      polyOuvert = { kind: (g.f70 & 1) === 1 ? 'poly' : 'line', layer, pts: [], ferme: (g.f70 & 1) === 1 };
+      polyOuvert = {
+        kind: (g.f70 & 1) === 1 ? 'poly' : 'line', layer, pts: [],
+        ferme: (g.f70 & 1) === 1, z: g.elevation ?? 0
+      };
     } else if (courant === 'VERTEX' && polyOuvert && g.x?.length) {
       polyOuvert.pts.push([g.x[0], g.y[0] ?? 0]);
+      if (g.z?.length) polyOuvert.zSommet = g.z[0];
     } else if (courant === 'SEQEND' && polyOuvert) {
       if (polyOuvert.pts.length >= 2) entities.push(polyOuvert);
       polyOuvert = null;
