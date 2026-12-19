@@ -35,6 +35,10 @@ La vue 3D interactive permet de faire pivoter et d’incliner la scène, de zoom
 
 Le rapport de site propose aussi un **générateur de volumes 3D conceptuels** : à partir de la capacité calculée selon les hypothèses saisies, l’utilisateur choisit le nombre de volumes, la hauteur d’étage, le rapport largeur/profondeur et l’écartement. La maquette en rangée peut être tournée à l’écran puis exportée en SVG, OBJ ou STL. Elle est schématique, non géoréférencée, ne représente aucune limite foncière et ne vérifie pas le zonage ni la réglementation.
 
+### Composer la planche · Mise au net
+
+La **Mise au net** transforme le relevé en **dessin à l’échelle** : une planche au format A4 ou A3, composée en millimètres de papier (1 unité SVG = 1 mm), dans trois écritures graphiques — **plan de site** (bâti, voirie, eau, végétation, courbes), **figure-fond** (bâti noir sur sol blanc) et **Nolli** (bâti gris foncé, espaces publics blancs cernés). L’échelle « auto » retient la plus précise des échelles courantes qui contient toute l’emprise et l’inscrit au cartouche ; une parcelle se dessine à la main, sa surface est calculée et portée au cartouche comme au DXF. Les exports sont le DXF R12 en mètres (calques BATI, VOIRIE, EAU, VERT, COURBES, PARCELLE), le SVG, le PNG 300 dpi et l’impression. La section ne duplique ni la coupe ni la maquette 3D, qui restent dans Altiplan ; elle réutilise sa géométrie, ses courbes de niveau et son écriture DXF. Un exemple d’El Khroub fonctionne hors ligne. Voir la [documentation](docs/MISE-AU-NET.md).
+
 ### Utiliser l’atelier topographique Altiplan
 
 **Altiplan est une section intégrée à UrbaTrame**, accessible depuis le bouton « Atelier topo » — ce n’est pas une application séparée. Elle permet de sélectionner un site sur la carte, de choisir les couches utiles, de prévisualiser les résultats et de préparer :

@@ -12,6 +12,14 @@
 
 L’exemple embarqué d’El Khroub permet d’essayer l’atelier sans attendre les services externes. L’atelier ne demande **ni compte ni abonnement et n’applique pas de quota**.
 
+## Prolongement : la mise au net
+
+Altiplan produit le relevé ; la [Mise au net](MISE-AU-NET.md) en fait un dessin :
+planche A4/A3 composée en millimètres, trois écritures graphiques (plan de site,
+figure-fond, Nolli), parcelle cotée, exports DXF/SVG/PNG. Le bouton
+**« Mise au net ↗ »** de l’en-tête y mène ; l’emprise et les couches sont les
+mêmes, la coupe et la maquette 3D restent ici.
+
 ## Repères et notes cartographiques
 
 Ouvrez **« Repères & notes locales »**, choisissez une catégorie, saisissez un titre et placez le point dans l’emprise affichée. Les notes et leurs coordonnées sont stockées dans `localStorage` sur cet appareil; elles ne sont pas synchronisées ni envoyées au serveur. Vous pouvez supprimer un repère, effacer ceux de l’emprise courante ou exporter les points en **GeoJSON**. Ces annotations sont des données personnelles de travail, distinctes d’OpenStreetMap, et ne constituent pas des limites foncières ou cadastrales.
