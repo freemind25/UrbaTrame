@@ -18,11 +18,18 @@ import {
   toLocal, polygonArea, insideShape,
   clipPolygonToCircle, clipPolygonToSquare, clipPolylineToSquare
 } from '../atelier/geometry.mjs';
-import { courbesDeNiveau, grilleTerrain, equidistance, recadrer } from '../atelier/exports.mjs';
+import { courbesDeNiveau, grilleTerrain, equidistance, recadrer, coupe as coupeTopo, pasRond } from '../atelier/exports.mjs';
+import { modeleDeScene, vueAxon, largeurVue, hauteurVue, hauteurDeReference } from './modele3d.mjs';
 
 export const PAPERS = Object.freeze({ A4: [297, 210], A3: [420, 297] });
 export const SCALES = Object.freeze([200, 250, 500, 750, 1000, 1250, 1500, 2000, 2500, 3000, 4000, 5000, 10000]);
 export const MARGIN = 12;
+/* Trois planches possibles : le plan, la maquette axonométrique, la coupe. */
+export const VUES = Object.freeze({
+  plan: { fr: 'Plan', en: 'Plan' },
+  axo: { fr: 'Axonométrie', en: 'Axonometric' },
+  coupe: { fr: 'Coupe', en: 'Section' }
+});
 export const STYLES = Object.freeze({
   site: { fr: 'Plan de site', en: 'Site plan' },
   'figure-fond': { fr: 'Figure-fond', en: 'Figure-ground' },
@@ -190,6 +197,8 @@ function longueur(pts) {
  * @returns {{svg:string, scale:number, auto:boolean, emprise:number[], couvre:boolean, stats:object}}
  */
 export function renderPlanche(ctx, o = {}) {
+  if (o.vue === 'axo') return renderAxo(ctx, o);
+  if (o.vue === 'coupe') return renderCoupe(ctx, o);
   const style = STYLES[o.style] ? o.style : 'site';
   const [pw, ph] = formatPapier(o.paper, o.orientation);
   const dw = pw - 2 * MARGIN, dh = ph - 2 * MARGIN;
@@ -246,6 +255,8 @@ export function renderPlanche(ctx, o = {}) {
   out.push('</g>');
 
   if (parcelle.length) out.push(...coucheParcelle(P(parcelle), k));
+  /* Trait de coupe : il n'est un repère que si l'étudiant l'a tracé. */
+  if (Array.isArray(o.axe) && o.axe.length === 2) out.push(...coucheAxe(P(o.axe), k));
 
   out.push('</g>');
 
@@ -460,6 +471,342 @@ function cartouche(p) {
   s.push(`<text x="${x0 + 3}" y="${y0 + 33}" font-size="2.2" fill="#17150F">${esc(auteur.slice(0, 56))}</text>`);
   s.push(`<text x="${x0 + cw - 3}" y="${y0 + 33}" font-size="1.9" fill="#8A857C" text-anchor="end">`
     + 'fonds non officiels</text>');
+  s.push('</g>');
+  return s;
+}
+
+
+/* ─────────────────────────── trait de coupe sur le plan ─────────────────────────── */
+
+function coucheAxe(ptsPapier, k) {
+  const [a, b] = ptsPapier;
+  if (!a || !b) return [];
+  const s = ['<g id="man-axe">'];
+  s.push(`<line x1="${n1(a[0])}" y1="${n1(a[1])}" x2="${n1(b[0])}" y2="${n1(b[1])}" `
+    + 'stroke="#B8573A" stroke-width="0.7" stroke-dasharray="6 2 1 2"/>');
+  const angle = Math.atan2(b[1] - a[1], b[0] - a[0]) * 180 / Math.PI;
+  for (const [p, lettre] of [[a, 'A'], [b, 'B']]) {
+    s.push(`<circle cx="${n1(p[0])}" cy="${n1(p[1])}" r="3.2" fill="#FFFFFF" stroke="#B8573A" stroke-width="0.35"/>`);
+    s.push(`<text x="${n1(p[0])}" y="${n1(p[1] + 1.2)}" font-size="3.4" text-anchor="middle" fill="#B8573A" `
+      + `font-family="Helvetica, Arial, sans-serif">${lettre}</text>`);
+    /* petite flèche vers l'extérieur : elle rappelle le sens de regard */
+    const dx = Math.cos(angle * Math.PI / 180), dy = Math.sin(angle * Math.PI / 180);
+    const sens = lettre === 'A' ? -1 : 1;
+    s.push(`<line x1="${n1(p[0] + sens * dx * 4.2)}" y1="${n1(p[1] + sens * dy * 4.2)}" `
+      + `x2="${n1(p[0] + sens * dx * 9)}" y2="${n1(p[1] + sens * dy * 9)}" stroke="#B8573A" stroke-width="0.3"/>`);
+  }
+  s.push(`<text x="${n1((a[0] + b[0]) / 2 + 2)}" y="${n1((a[1] + b[1]) / 2 - 1.6)}" font-size="2.1" fill="#8E3F27">`
+    + `coupe A–B · ${Math.round(Math.hypot(b[0] - a[0], b[1] - a[1]) / k)} m</text>`);
+  s.push('</g>');
+  return s;
+}
+
+/* ─────────────────────────── vue axonométrique ─────────────────────────── */
+
+/* Teinte finale d'une face : la couleur de base est éclaircie ou assombrie
+   selon l'orientation reçue de la lumière (0 = à l'ombre, 1 = face au jour). */
+function teinte(base, lum) {
+  const [h, s0, l0] = base;
+  const l = Math.max(6, Math.min(96, l0 * (0.45 + 0.85 * lum)));
+  return `hsl(${h} ${s0}% ${Math.round(l)}%)`;
+}
+const TEINTES = Object.freeze({
+  sol: [42, 24, 84], mur: [40, 12, 72], toit: [34, 14, 58]
+});
+
+/**
+ * Planche « maquette » : axonométrie du bâti extrudé sur le modèle de terrain.
+ * @param {object} ctx contexte Altiplan
+ * @param {object} o   mêmes options que la planche + { azimut, elevation, hauteurBati }
+ */
+export function renderAxo(ctx, o = {}) {
+  const [pw, ph] = formatPapier(o.paper, o.orientation);
+  const dw = pw - 2 * MARGIN, dh = ph - 2 * MARGIN;
+  const sc = scene(ctx, o);
+  const modele = modeleDeScene(sc, ctx, o);
+  const vue = vueAxon(modele, o);
+  const largeur = largeurVue(vue), hauteur = hauteurVue(vue);
+  const auto = o.scale === undefined || o.scale === null || o.scale === 'auto';
+  const besoin = Math.max(1000 * largeur / Math.max(1, dw - 10), 1000 * hauteur / Math.max(1, dh - 34));
+  const scale = auto ? (SCALES.find(s => s >= besoin) || SCALES[SCALES.length - 1]) : Number(o.scale) || 1000;
+  const k = 1000 / scale;
+  const cx = MARGIN + dw / 2, cy = MARGIN + 14 + (dh - 20) / 2;
+  const mx = (vue.bbox.x0 + vue.bbox.x1) / 2, my = (vue.bbox.y0 + vue.bbox.y1) / 2;
+  const X = x => cx + (x - mx) * k;
+  const Y = y => cy - (y - my) * k;
+
+  const out = [];
+  out.push(`<svg xmlns="http://www.w3.org/2000/svg" width="${pw}mm" height="${ph}mm" `
+    + `viewBox="0 0 ${pw} ${ph}" font-family="Helvetica, Arial, sans-serif" class="man-planche">`);
+  out.push('<defs>');
+  out.push(`<clipPath id="man-cadre"><rect x="${MARGIN}" y="${MARGIN}" width="${dw}" height="${dh}"/></clipPath>`);
+  out.push('</defs>');
+  out.push(`<rect x="0" y="0" width="${pw}" height="${ph}" fill="#FFFFFF"/>`);
+  out.push(`<rect x="${MARGIN}" y="${MARGIN}" width="${dw}" height="${dh}" fill="#FCFBF7"/>`);
+  out.push('<g clip-path="url(#man-cadre)">');
+  out.push('<g id="man-axon" stroke="#8A8478" stroke-width="0.1" stroke-linejoin="round">');
+  out.push('<g stroke-width="0.08">');
+  for (const f of vue.faces) {
+    const d = pathDe(f.pts.map(([x, y]) => [X(x), Y(y)]), true);
+    if (!d) continue;
+    const base = TEINTES[f.type] || TEINTES.mur;
+    /* le sol garde un trait très clair : on lit ainsi le maillage du relief
+       sans que le quadrillage mange le bâti */
+    const trait = f.type === 'sol' ? '#C6BEAE' : '#8A8478';
+    out.push(`<path d="${d}" fill="${teinte(base, f.lum)}" stroke="${trait}"/>`);
+  }
+  out.push('</g>');
+  out.push('</g>');
+  out.push('</g>');
+
+  out.push(`<rect x="${MARGIN}" y="${MARGIN}" width="${dw}" height="${dh}" fill="none" `
+    + 'stroke="#17150F" stroke-width="0.35"/>');
+
+  /* rose des vents orientée : en axonométrie, le nord n'est plus en haut */
+  out.push(...roseOriente(pw, o));
+  out.push(...echelleGraphique(k, ph, scale));
+
+  /* ce que la maquette ne dit pas */
+  const s = modele.stats;
+  const note = [
+    s.estimees
+      ? `${s.batiments - s.estimees}/${s.batiments} hauteurs renseignées · les autres prises à ${n1(s.hauteurReference)} m (médiane du site)`
+      : `${s.batiments} hauteurs renseignées · aucune valeur estimée`,
+    'volumes indicatifs : modèle de terrain 30 m, emprises OpenStreetMap',
+    'maquette de travail — ne remplace ni un levé ni un relevé de géomètre'
+  ];
+  out.push(...noteBas(note, ph));
+
+  if (o.cartouche !== false) {
+    out.push(...cartouche({ pw, ph, scale, auto, paper: o.paper || 'A3',
+      orientation: o.orientation || 'paysage',
+      extW: dw / k, extH: dh / k, ctx, o: { ...o, titre: o.titre || 'Axonométrie' }, style: 'site',
+      stats: statistiques(sc, Array.isArray(o.parcelle) ? o.parcelle : []) }));
+  }
+  out.push('</svg>');
+
+  return {
+    svg: out.join(''),
+    scale, auto, vue: 'axo',
+    emprise: [n1(dw / k), n1(dh / k)],
+    couvre: true,
+    stats: { ...statistiques(sc, Array.isArray(o.parcelle) ? o.parcelle : []), ...s },
+    maquette: s
+  };
+}
+
+function roseOriente(pw, o) {
+  const x = pw - MARGIN - 12, y = MARGIN + 12;
+  const a = (Number(o.azimut) || 45) * Math.PI / 180;
+  const e = (Number(o.elevation) || 35.264) * Math.PI / 180;
+  /* direction du nord projetée à l'écran */
+  const dx = Math.cos(a), dy = -Math.sin(a) * Math.sin(e);
+  const L = Math.hypot(dx, dy) || 1;
+  const ux = dx / L * 6, uy = dy / L * 6;
+  return [
+    '<g id="man-nord">',
+    `<circle cx="${x}" cy="${y}" r="7.6" fill="#FFFFFF" fill-opacity="0.92" stroke="#17150F" stroke-width="0.25"/>`,
+    `<line x1="${n1(x - ux)}" y1="${n1(y - uy)}" x2="${n1(x + ux)}" y2="${n1(y + uy)}" stroke="#17150F" stroke-width="0.5"/>`,
+    `<path d="M${n1(x + ux)},${n1(y + uy)} l${n1(-uy * 0.4 - ux * 0.25)},${n1(ux * 0.4 - uy * 0.25)} l${n1(-uy * -0.4 - ux * 0.25)},${n1(ux * -0.4 - uy * 0.25)} Z" fill="#17150F"/>`,
+    `<text x="${n1(x + ux * 1.9)}" y="${n1(y + uy * 1.9 + 1)}" font-size="2.6" text-anchor="middle" fill="#17150F">N</text>`,
+    '</g>'
+  ];
+}
+
+function noteBas(lignes, ph) {
+  const x = MARGIN + 4;
+  const y = ph - MARGIN - 16 - lignes.length * 3.2;
+  const s = ['<g id="man-note">'];
+  lignes.forEach((texte, i) => {
+    s.push(`<text x="${x}" y="${n1(y + i * 3.2)}" font-size="2.1" fill="#5B5750">${esc(texte)}</text>`);
+  });
+  s.push('</g>');
+  return s;
+}
+
+/* ─────────────────────────── coupe ─────────────────────────── */
+
+/* Axe par défaut : la plus grande longueur qui tient dans l'emprise, d'ouest
+   en est, passant par le centre — ou par le milieu de la parcelle si elle
+   existe, pour que la coupe montre le terrain étudié. */
+export function axeParDefaut(ctx, parcelle = []) {
+  const R = Number(ctx?.curR) || 600;
+  let cy = 0;
+  if (parcelle.length >= 3) cy = parcelle.reduce((s, p) => s + p[1], 0) / parcelle.length;
+  const demi = Math.min(R * 0.98, R);
+  return [[-demi, cy], [demi, cy]];
+}
+
+/* Rayon local (mètres) → [lat, lon] : l'inverse de `toLocal`. */
+export function localVersGeo(ctx, [x, y]) {
+  const lat = (Number(ctx?.sLat) || 0) + y / 111320;
+  const lon = (Number(ctx?.sLng) || 0) + x / (111320 * Math.cos((Number(ctx?.sLat) || 0) * Math.PI / 180));
+  return [lat, lon];
+}
+
+/**
+ * Planche « coupe » : profil du terrain et bâti traversé, dessinés à l'échelle.
+ * @param {object} ctx contexte Altiplan
+ * @param {object} o   { axe:[[x,y],[x,y]] en mètres locaux, exagération, hauteurBati }
+ */
+export function renderCoupe(ctx, o = {}) {
+  const [pw, ph] = formatPapier(o.paper, o.orientation);
+  const dw = pw - 2 * MARGIN, dh = ph - 2 * MARGIN;
+  const axe = Array.isArray(o.axe) && o.axe.length === 2 && o.axe.every(p => Array.isArray(p))
+    ? o.axe : axeParDefaut(ctx, o.parcelle);
+  const C = coupeTopo(ctx, localVersGeo(ctx, axe[0]), localVersGeo(ctx, axe[1]), { hauteurBati: o.hauteurBati });
+  const L = Math.max(10, C.longueur);
+
+  const auto = o.scale === undefined || o.scale === null || o.scale === 'auto';
+  const dispoX = dw - 26, dispoY = dh - 58;              // marges pour les cotes et le titre
+  const besoin = 1000 * L / dispoX;
+  const scale = auto ? (SCALES.find(s => s >= besoin) || SCALES[SCALES.length - 1]) : Number(o.scale) || 1000;
+  const k = 1000 / scale;
+  const zMin = Math.floor(C.zMin - 2);
+  const zMaxBati = Math.max(C.zMax, ...C.bati.map(b => Math.min(b.z0, b.z1) + b.h));
+  const zMax = Math.ceil(zMaxBati + 2);
+  const zoneHaut = MARGIN + 10, zoneBas = ph - MARGIN - 30;
+
+  /* Sur un site de plaine, une coupe à échelle unique tient dans l'épaisseur
+     d'un trait : on étire le vertical — ×3 par défaut, et jamais au-delà de
+     la place disponible. C'est écrit sur la planche. */
+  let exag = Number(o.exageration) > 0 ? Number(o.exageration) : 3;
+  const place = Math.max(20, zoneBas - zoneHaut);
+  const exagMax = place / Math.max(1, (zMax - zMin) * k);
+  if (exag > exagMax) exag = Math.max(1, Math.floor(exagMax * 10) / 10);
+  const kv = k * exag;
+  const hauteurMm = (zMax - zMin) * kv;
+
+  /* Composition : le bloc (titre en haut, cotes en bas) est centré dans la
+     zone utile, sinon la coupe se tasse dans un coin de la feuille. */
+  const ySol = (zoneHaut + zoneBas) / 2 + hauteurMm / 2;
+  const x0 = MARGIN + 18 + Math.max(0, (dw - 26 - L * k) / 2);
+  const X = d => x0 + d * k;
+  const Y = z => ySol - (z - zMin) * kv;
+
+  const out = [];
+  out.push(`<svg xmlns="http://www.w3.org/2000/svg" width="${pw}mm" height="${ph}mm" `
+    + `viewBox="0 0 ${pw} ${ph}" font-family="Helvetica, Arial, sans-serif" class="man-planche">`);
+  out.push('<defs>');
+  out.push('<pattern id="man-hatch-sol" width="2.4" height="2.4" patternTransform="rotate(45)" '
+    + 'patternUnits="userSpaceOnUse"><line x1="0" y1="0" x2="0" y2="2.4" stroke="#C9BCA4" stroke-width="0.28"/></pattern>');
+  out.push(`<clipPath id="man-cadre"><rect x="${MARGIN}" y="${MARGIN}" width="${dw}" height="${dh}"/></clipPath>`);
+  out.push('</defs>');
+  out.push(`<rect x="0" y="0" width="${pw}" height="${ph}" fill="#FFFFFF"/>`);
+  out.push('<g clip-path="url(#man-cadre)">');
+
+  /* grille d'altitudes */
+  const pasZ = Math.max(1, Math.round(pasRond((zMax - zMin) / 6)));
+  out.push('<g id="man-altitudes">');
+  for (let z = Math.ceil(zMin / pasZ) * pasZ; z <= zMax; z += pasZ) {
+    out.push(`<line x1="${n1(x0 - 4)}" y1="${n1(Y(z))}" x2="${n1(x0 + L * k + 4)}" y2="${n1(Y(z))}" `
+      + 'stroke="#E3DCCB" stroke-width="0.15"/>');
+    out.push(`<text x="${n1(x0 - 6)}" y="${n1(Y(z) + 1)}" font-size="2.1" text-anchor="end" fill="#8A8272">${Math.round(z)}</text>`);
+  }
+  out.push('</g>');
+
+  /* profil du terrain, rempli jusqu'au bas du cadre */
+  const profil = C.pts.map(q => `${n1(X(q.d))},${n1(Y(q.z))}`).join('L');
+  out.push('<g id="man-terrain">');
+  out.push(`<path d="M${n1(X(0))},${n1(Y(zMin))}L${profil}L${n1(X(L))},${n1(Y(zMin))}Z" `
+    + 'fill="#F1EADA" stroke="none"/>');
+  out.push(`<path d="M${profil}" fill="none" stroke="#6B5A44" stroke-width="0.55" stroke-linejoin="round"/>`);
+  out.push(`<rect x="${n1(X(0))}" y="${n1(Y(zMin))}" width="${n1(L * k)}" height="${n1((C.zMin - zMin) * kv)}" `
+    + 'fill="url(#man-hatch-sol)" stroke="#C9BCA4" stroke-width="0.15"/>');
+  out.push('</g>');
+
+  /* bâti traversé */
+  out.push('<g id="man-bati">');
+  for (const b of C.bati) {
+    const z0 = Math.min(b.z0, b.z1);
+    const x = X(b.d0), w = Math.max(0.35, X(b.d1) - X(b.d0));
+    const y = Y(z0 + b.h), h = Math.max(0.5, Y(z0) - Y(z0 + b.h));
+    out.push(`<rect x="${n1(x)}" y="${n1(y)}" width="${n1(w)}" height="${n1(h)}" fill="#2E2C28" fill-opacity="0.88"/>`);
+    if (h > 7 && w > 7) {
+      out.push(`<text x="${n1(x + w / 2)}" y="${n1(y + Math.min(h - 1.2, 3.4))}" font-size="1.9" `
+        + `text-anchor="middle" fill="#FDFCF9">${n1(b.h)}</text>`);
+    }
+  }
+  out.push('</g>');
+
+  /* cotes de distance le long du sol */
+  const pasD = Math.max(1, Math.round(pasRond(L / 8)));
+  out.push('<g id="man-distances">');
+  out.push(`<line x1="${n1(X(0))}" y1="${n1(Y(zMin) + 3)}" x2="${n1(X(L))}" y2="${n1(Y(zMin) + 3)}" `
+    + 'stroke="#8A8272" stroke-width="0.2"/>');
+  for (let d = 0; d <= L + 1e-6; d += pasD) {
+    out.push(`<line x1="${n1(X(d))}" y1="${n1(Y(zMin) + 1.6)}" x2="${n1(X(d))}" y2="${n1(Y(zMin) + 4.4)}" `
+      + 'stroke="#8A8272" stroke-width="0.2"/>');
+    out.push(`<text x="${n1(X(d))}" y="${n1(Y(zMin) + 7.6)}" font-size="2" text-anchor="middle" fill="#8A8272">${Math.round(d)}</text>`);
+  }
+  out.push('</g>');
+
+  /* extrémités A et B */
+  out.push(`<circle cx="${n1(X(0))}" cy="${n1(Y(C.pts[0].z))}" r="1.3" fill="#B8573A"/>`);
+  out.push(`<circle cx="${n1(X(L))}" cy="${n1(Y(C.pts[C.pts.length - 1].z))}" r="1.3" fill="#B8573A"/>`);
+  out.push(`<text x="${n1(X(0))}" y="${n1(Y(C.pts[0].z) - 3)}" font-size="2.6" text-anchor="middle" fill="#B8573A">A</text>`);
+  out.push(`<text x="${n1(X(L))}" y="${n1(Y(C.pts[C.pts.length - 1].z) - 3)}" font-size="2.6" text-anchor="middle" fill="#B8573A">B</text>`);
+
+  out.push('</g>');
+  out.push(`<rect x="${MARGIN}" y="${MARGIN}" width="${dw}" height="${dh}" fill="none" stroke="#17150F" stroke-width="0.35"/>`);
+
+  /* titre de coupe + ce qu'elle ne dit pas */
+  out.push(`<text x="${n1(x0 - 14)}" y="${MARGIN + 6}" font-size="3.6" fill="#17150F">`
+    + `Coupe A–B · ${Math.round(L)} m · altitude ${C.zMin.toFixed(1)} – ${C.zMax.toFixed(1)} m · `
+    + `${C.bati.length} bâtiment(s) traversé(s)</text>`);
+  out.push(...echelleGraphique(k, ph, scale));
+  out.push(...noteBas([
+    exag > 1 ? `exagération verticale ×${n1(exag)} : les hauteurs sont étirées, les longueurs non` : 'échelle unique en long et en haut',
+    'bâti : hauteurs taguées quand elles existent, sinon médiane du site — coupe indicative',
+    'relief : modèle de terrain 30 m, non officiel'
+  ], ph));
+  out.push(...locateurCoupe(ctx, axe, pw, ph, o));
+  if (o.cartouche !== false) {
+    out.push(...cartouche({ pw, ph, scale, auto, paper: o.paper || 'A3',
+      orientation: o.orientation || 'paysage', extW: L, extH: zMax - zMin, ctx,
+      o: { ...o, titre: o.titre || `Coupe A–B` }, style: 'site',
+      stats: statistiques({ bati: [], voirie: [], courbes: [], altitudes: { min: C.zMin, max: C.zMax, equi: 0 } }, []) }));
+  }
+  out.push('</svg>');
+
+  return {
+    svg: out.join(''), scale, auto, vue: 'coupe',
+    longueur: L, exageration: exag,
+    emprise: [n1(L), n1(zMax - zMin)],
+    couvre: true,
+    stats: {
+      batiments: C.bati.length,
+      empriseBatie: 0, hauteurs: C.bati.length, hauteurMediane: null, voirie: 0,
+      altitudes: { min: C.zMin, max: C.zMax, equi: pasZ },
+      parcelle: null,
+      coupe: { longueur: L, zMin: C.zMin, zMax: C.zMax, bati: C.bati.length }
+    }
+  };
+}
+
+/* Mini-plan de repérage : où passe la coupe, dans l'emprise. */
+function locateurCoupe(ctx, axe, pw, ph, o) {
+  const cote = 30;                                   // mm
+  const x0 = pw - MARGIN - 34 - cote, y0 = MARGIN + 8;
+  const R = Number(ctx?.curR) || 600;
+  const k = cote / (2.2 * R);
+  const X = x => x0 + cote / 2 + x * k;
+  const Y = y => y0 + cote / 2 - y * k;
+  const s = ['<g id="man-locateur">'];
+  s.push(`<rect x="${x0}" y="${y0}" width="${cote}" height="${cote}" fill="#FFFFFF" fill-opacity="0.9" `
+    + 'stroke="#C9C4BA" stroke-width="0.2"/>');
+  if (ctx?.shape === 'square') {
+    s.push(`<rect x="${n1(X(-R))}" y="${n1(Y(R))}" width="${n1(2 * R * k)}" height="${n1(2 * R * k)}" `
+      + 'fill="none" stroke="#6B6660" stroke-width="0.25" stroke-dasharray="2 1.4"/>');
+  } else {
+    s.push(`<circle cx="${n1(X(0))}" cy="${n1(Y(0))}" r="${n1(R * k)}" fill="none" `
+      + 'stroke="#6B6660" stroke-width="0.25" stroke-dasharray="2 1.4"/>');
+  }
+  s.push(`<line x1="${n1(X(axe[0][0]))}" y1="${n1(Y(axe[0][1]))}" x2="${n1(X(axe[1][0]))}" y2="${n1(Y(axe[1][1]))}" `
+    + 'stroke="#B8573A" stroke-width="0.5"/>');
+  s.push(`<text x="${n1(X(axe[0][0]))}" y="${n1(Y(axe[0][1]) + 2.6)}" font-size="2.4" text-anchor="middle" fill="#B8573A">A</text>`);
+  s.push(`<text x="${n1(X(axe[1][0]))}" y="${n1(Y(axe[1][1]) + 2.6)}" font-size="2.4" text-anchor="middle" fill="#B8573A">B</text>`);
+  s.push(`<text x="${x0 + 1.6}" y="${y0 + cote + 4}" font-size="2" fill="#8A8272">repérage · emprise ${Math.round(2 * R)} m</text>`);
   s.push('</g>');
   return s;
 }

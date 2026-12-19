@@ -14,7 +14,12 @@ versionnage [SemVer](https://semver.org/lang/fr/).
 - Exports : DXF R12 en mètres (calques BATI, VOIRIE, EAU, VERT, COURBES, PARCELLE), SVG, PNG 300 dpi calculé sur la largeur réelle de la planche, impression.
 - Réutilisation assumée : `geometry.mjs` (projection locale, découpe à l’emprise), `engine.js` + `courbesDeNiveau` (courbes), `entitesTopo`/`dxf` d’`exports.mjs` (CAO), `osm-data.mjs` (normalisation OSM). Aucun second moteur de rendu ni second export DXF.
 - L’exemple d’El Khroub fonctionne **hors ligne** ; « Récupérer ce site » interroge la route existante `POST /api/atelier/extract`. Un échec des miroirs Overpass est affiché tel quel et laisse l’exemple utilisable.
-- Documentation `docs/MISE-AU-NET.md` ; 14 tests hors ligne (`test/mise-au-net.test.mjs`).
+- **Choix du lieu sans réseau** : recherche parmi 8 334 localités d’Algérie (`public/data/communes-dz.json`, GeoNames CC BY 4.0 — nom, wilaya, population), insensible aux accents et aux apostrophes ; carte d’Algérie cliquable (`public/data/carte-algerie.json`, geoBoundaries CC BY 4.0) qui donne latitude, longitude et le nom de la localité la plus proche ; bouton « Ma position » (géolocalisation, accord du navigateur).
+- **Import** : GeoJSON (le plus grand polygone devient la parcelle, un point ou une ligne devient le centre ; l’anneau fermé est rouvert), projet Mise au net (`.json`), extrait Altiplan (`{ site, elements, terrain }`, donc relief compris, sans réseau).
+- **Vue axonométrie 3D** : bâti extrudé sur le modèle de terrain, projection axonométrique (azimut et hauteur réglables), ombrage par orientation, tri du peintre avec le sol trié à part, rose des vents orientée, planche à l’échelle avec cartouche. Les hauteurs absentes prennent la médiane du site et sont comptées comme estimées.
+- **Vue coupe A–B** : profil du terrain, bâti traversé, cotes de distance et d’altitude, mini-plan de repérage, exagération verticale ×3 par défaut (réglable ×1 à ×5, réduite si elle ne tient pas dans la feuille) et **écrite sur la planche**. L’axe se trace sur le plan en deux clics.
+- **Nouveaux exports** : OBJ (Rhino, Blender, SketchUp, ArchiCAD), STL, **IFC 4** (site géoréférencé, `IFCBUILDINGELEMENTPROXY` extrudée par bâtiment, unités SI, GUID stables), GeoJSON en WGS84 (bâti, parcelle, emprise), DXF de coupe, projet `.json`. L’IFC de l’exemple passe le validateur IfcOpenShell 0.9.0 **sans message** et ses géométries se reconstruisent.
+- Documentation `docs/MISE-AU-NET.md` (vues, exports, limites) ; **46 tests hors ligne** (`test/mise-au-net.test.mjs`), suite complète à 1 057 tests.
 
 ### Ajouté — « Analyse architecturale » : un espace propre pour la rue
 
