@@ -27,6 +27,8 @@ affiche au mur et sur quoi il poursuit son projet.
    (jeu de données embarqué, 1 577 objets OSM et une grille d'altitudes).
    « Récupérer ce site » interroge la route déjà utilisée par Altiplan,
    `POST /api/atelier/extract`, avec le rayon et la forme choisis.
+   Si les miroirs OpenStreetMap répondent mal — un 502 est déjà arrivé en essai —
+   la page l'écrit et l'exemple local reste utilisable ; rien n'est perdu.
 2. **L'écriture** — trois écritures, six couches activables, altitudes sur les
    courbes, format A4/A3, orientation, échelle.
 3. **La parcelle** — « Dessiner sur la planche », quatre clics et plus : la
