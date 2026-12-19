@@ -63,9 +63,15 @@ réclament la CAO, la 3D, le BIM et le SIG.
 La planche est composée **en millimètres de papier** : 1 unité SVG = 1 mm, donc
 le dessin est déjà à l'échelle demandée et le fichier imprimé est juste.
 
-- **« auto »** retient la plus précise des échelles courantes (200, 250, 500,
-  750, 1 000, 1 250, 1 500, 2 000, 2 500, 3 000, 4 000, 5 000, 10 000) qui
-  contient toute l'emprise. Pour 1 200 m sur un A3 paysage : **1 : 5 000**.
+- **Formats** : toute la série A, **A4 · A3 · A2 · A1 · A0**, en paysage ou en
+  portrait. Le format ne change que le cadre : un A0 ne redessine pas plus, il
+  dessine plus fin (même emprise, échelle plus précise).
+- **« auto »** retient la plus précise des échelles courantes (100, 125, 150,
+  200, 250, 500, 750, 1 000, 1 250, 1 500, 2 000, 2 500, 3 000, 4 000, 5 000,
+  10 000) qui contient toute l'emprise. Pour 1 200 m sur un A3 paysage :
+  **1 : 5 000** ; la même emprise en **emprise rectangulaire** passe à
+  **1 : 2 500**, parce que le cadre épouse alors le papier au lieu d'y laisser
+  des coins vides.
 - Une échelle imposée peut ne couvrir qu'une partie du site : la page l'écrit
   alors noir sur blanc (« cadrage partiel : 198 × 137 m dessinés sur une
   emprise de 1 200 m ») et le cartouche porte l'échelle réellement utilisée.
@@ -75,31 +81,274 @@ le dessin est déjà à l'échelle demandée et le fichier imprimé est juste.
   Elle est réglable (×1 à ×5) et automatiquement réduite si elle ne tient pas
   dans la feuille.
 
+## La zone d'étude
+
+Chercher une localité ne suffisait pas : le rayon et la forme de l'emprise
+n'étaient lus **qu'une seule fois**, au moment de la récupération. Les changer
+ensuite ne modifiait rien sur la planche — le réglage semblait mort — et si la
+récupération échouait (réseau, `401`, `503`), il ne restait **aucune zone
+d'étude** : ni cadre, ni échelle, ni rien à dessiner.
+
+Trois choses ont changé.
+
+**1. Le périmètre est un réglage vivant.** Cinq zones nommées — *Îlot* (300 m),
+*Quartier* (600 m), *Secteur* (1 200 m), *Site élargi* (2 000 m), *Grande
+emprise* (3 000 m) — ou un rayon libre de **150 à 1 500 m**, avec trois formes
+(circulaire, carrée, rectangle aux proportions de la planche). Un changement de
+rayon ou de forme recompose la planche **sans nouvelle requête**, tant que la
+zone tient dans les données déjà chargées.
+
+**2. La zone dessinée ne dépasse jamais la zone couverte.** Le module retient
+le **rayon réellement chargé**. Demander plus large ne fabrique pas un cadre
+vide présenté comme documenté : la planche reste à l'emprise couverte, le
+message dit où s'arrêtent les données (« les données chargées s'arrêtent à
+600 m ») et le bouton *Récupérer ce site* passe en avant. Le résumé affiché sous
+les champs — diamètre ou côtés, surface en hectares, échelle papier — sort des
+**mêmes fonctions que la planche** (`dimensionsEmprise`, `MARGIN`, `SCALES`) :
+le chiffre annoncé et le dessin ne peuvent pas diverger, et un test le vérifie
+sur cinq combinaisons de format et de forme. Quand même la plus grande échelle
+courante (1 : 10 000) ne cadre pas la zone, c'est écrit : « format
+insuffisant : à 1 : 10 000 la planche ne montre que 3 960 × 2 730 m —
+agrandissez le format ou réduisez la zone ».
+
+**3. Une emprise sans données reste une emprise.** Si le service refuse ou que
+le réseau manque, la zone demandée est **posée quand même** : latitude,
+longitude, rayon et forme deviennent un site sans objets. Le cadre, l'échelle,
+le cartouche, la parcelle traçable, la maquette importée, le DXF, le PDF et
+l'IFC fonctionnent ; seul le fond est vide, et le panneau l'écrit en toutes
+lettres (« aucune donnée OpenStreetMap : fond vide, cadre et exports actifs »).
+Un bouton **Emprise seule** permet de partir de là volontairement.
+
+Sur la carte du pays, le repère marque le **centre** ; il ne peut pas montrer
+l'échelle (1 200 m tiendraient dans un dixième de pixel à cette échelle de
+carte), et la note le dit. La zone se lit sur la planche.
+
+Module `public/js/mise-au-net/perimetre.mjs` (bornes, résumé, échelle de zone,
+rayon dessinable, phrases d'état) — 11 tests, dont la cohérence avec
+`echelleAjustee` de la planche et le cas de l'emprise vide (plan, axonométrie,
+coupe, DXF, PDF).
+
+## L'emprise : cercle, carré, rectangle
+
+Trois formes, réglables à l'étape 1 :
+
+| Forme | Ce qu'elle montre | Quand la choisir |
+|---|---|---|
+| **circulaire** | le disque de rayon R autour du site | plan de situation, lecture isotrope |
+| **carrée** | le carré inscrit | comparer deux quartiers sur la même surface |
+| **rectangulaire** | le plus grand cadre aux proportions de la planche, **inscrit dans le disque de rayon R** | planche d'atelier : le papier est entièrement utilisé, l'échelle gagne un cran (1 : 2 500 au lieu de 1 : 5 000 pour El Khroub en A3) |
+
+Le rectangle ne dépasse jamais les données récupérées : sa demi-diagonale vaut
+R, donc ses angles touchent le cercle sans en sortir. Il est découpé dans les
+mêmes fonctions que le carré (`clipPolygonToRect`, `clipPolylineToRect`,
+`insideRect` de `geometry.mjs`, sur lesquelles les fonctions « Square »
+délèguent), et le DXF suit la même emprise que la planche.
+
+## Le soleil et les ombres
+
+La couche **ombres portées** ne part pas d'un curseur posé au hasard : la
+position du soleil est **calculée** à partir de la latitude du site, de la
+**date** et de l'**heure solaire**, avec `sunPosition()` d'`archi-rue.mjs` —
+la fonction qui sert déjà à l'analyse architecturale de la rue. Aucun second
+moteur solaire dans le dépôt.
+
+- Par défaut : **21 juin, 10 h solaires**. À El Khroub (36,26° N) cela donne
+  **azimut 108°, hauteur 61°** ; le 21 décembre à 9 h, **azimut 137°,
+  hauteur 17°** — et des ombres quatre fois plus longues.
+- **Forçage** possible (azimut et hauteur saisis) : la planche écrit alors
+  « soleil imposé » et rappelle que la position ne correspond plus à la date
+  et à l'heure.
+- Sur le **plan** : un quadrilatère par arête de bâtiment, de l'arête haute à
+  son ombre au sol, plus l'emprise au sol. Tout est écrit dans **un seul
+  tracé** à remplissage « nonzero » : les ombres qui se recouvrent (une rue
+  bordée de deux immeubles, une cour intérieure) fusionnent au lieu de
+  s'assombrir l'une sur l'autre — et le SVG reste léger, un élément au lieu de
+  plusieurs milliers. Longueur d'ombre : `h / tan(hauteur du soleil)`.
+- Les ombres sont **découpées à l'emprise** étudiée, comme le reste : rien
+  n'est dessiné au-delà de la zone récupérée.
+- En **axonométrie** : les ombres sont posées sur le sol de chaque bâtiment et
+  l'éclairage des façades suit la direction du soleil. Une nuance assumée :
+  l'éclairage garde la direction du soleil mais **jamais sous 30° de hauteur**,
+  sinon un soleil rasant noie toute la maquette dans une teinte uniformément
+  sombre ; les ombres, elles, gardent la vraie hauteur.
+- Les faces d'ombre ne sont **jamais exportées comme volumes** : ni dans l'OBJ,
+  ni dans le STL, ni dans l'IFC.
+
+## La rotation du plan
+
+Un champ **rotation (0–359°, sens horaire)** fait tourner le dessin pour
+aligner une rue sur le bord de la feuille. Trois conséquences, toutes traitées :
+
+- la **rose des vents tourne avec le plan** — sinon un plan orienté à 30°
+  annoncerait le nord au mauvais endroit ;
+- l'échelle « auto » tient compte de la **boîte englobante après rotation** :
+  un carré ou un rectangle tourné occupe plus de papier, un cercle non (il est
+  invariant) ;
+- le **clic sur la planche** (parcelle, axe de coupe) passe par la même
+  transformation inverse, exportée sous le nom `pointPapierVersLocal()` et
+  vérifiée par un test d'aller-retour.
+
+Le **DXF reste au nord** : c'est un fichier de CAO en mètres, pas une image de
+la planche ; la rotation est une décision de mise en page.
+
+## Les arbres
+
+La couche **arbres** vient d'OpenStreetMap : les sujets tagués
+(`natural=tree`, avec leur hauteur quand elle est renseignée) et, le long des
+rangées (`natural=tree_row`), un sujet tous les 7 m — la règle d'Altiplan, pour
+que la planche, la maquette et les exports comptent **les mêmes sujets**.
+Plafond : 4 000 sujets dessinés.
+
+Les arbres apparaissent :
+
+- sur le **plan** (couronne à l'échelle de la hauteur, tronc au centre, rayon
+  borné entre 0,55 et 4,5 mm pour rester lisible du 1 : 5 000 au 1 : 100),
+  dans la légende ;
+- dans l'**axonométrie** (tronc et couronne coniques posés sur le terrain) ;
+- dans le **DXF** (calque `ARBRES`, un POINT par sujet — et non une polyligne
+  par rangée, sinon le nombre de sujets différerait du dessin) ;
+- dans l'**OBJ** et le **STL** (groupes `ARBRES` et `ARBRE_TRONC`).
+
+**Ce que la donnée dit, et ne dit pas** : OpenStreetMap en Algérie ne contient
+presque aucun arbre tagué. Sur le site d'exemple d'El Khroub, la réponse est
+**0 arbre** — la couche existe, la donnée manque, et le panneau l'écrit
+(« aucun arbre tagué ici »). Ce n'est pas un défaut de code : c'est le même
+constat que pour le cadastre. Preuve de bon fonctionnement : un extrait réel
+du Jardin du Luxembourg (Paris, 840 arbres tagués) donne 1 535 sujets avec les
+rangées, 1 583 couronnes sur la planche, 7 675 faces de couronne en
+axonométrie et `g ARBRES` dans l'OBJ.
+
+## La maquette du projet, importée
+
+Une maquette faite ailleurs — SketchUp, Rhino, Blender, un Revit exporté en
+glTF — se pose **dans** le site : bouton *Importer le fichier* avec un `.obj`
+ou un `.glb`, ou le bloc **Maquette du projet** de l'étape 2.
+
+**L'échelle est décidée, jamais devinée.** Un maillage n'a pas d'unité : le même
+fichier peut être en mètres, en millimètres ou en pieds. La page ne cherche donc
+pas à la déduire ; elle propose deux façons de la fixer, et écrit le résultat
+sur la planche :
+
+| Champ | Effet |
+|---|---|
+| **1 unité du fichier = X m** | facteur d'échelle absolu (`0,001` pour un export en mm) |
+| **hauteur visée (m)** | l'échelle est calculée pour que la hauteur du modèle atteigne cette valeur — le seul repère comparable à un bâtiment réel |
+| **altitude de la base** | la base du maillage se pose sur cette altitude (celle du centre du site par défaut) |
+| **rotation** | degrés, sens horaire, autour de la verticale |
+| **centre X / Y, décalage X / Y** | position dans le repère local du site (centre du site à 0, 0) |
+
+Quand les deux premiers champs sont remplis, **la hauteur visée gagne** : c'est
+le choix explicite, et la planche écrit lequel des deux a servi
+(`1 unité = 1 m` ou `1 unité = 0,5 m · hauteur visée 12 m`).
+
+Le recalage s'applique en trois temps, dans `maquette-importee.mjs` : le modèle
+est **ramené à son centre**, **tourné**, **mis à l'échelle**, puis **posé** sur
+l'altitude — dans cet ordre, ce qui évite qu'une rotation déplace la base.
+La rotation du plan (voir plus haut) s'ajoute ensuite par-dessus, comme pour
+toutes les autres couches : la maquette n'a pas de nord à elle.
+
+**Lecture des fichiers.** L'OBJ et le GLB passent par les lecteurs d'Altiplan
+(`parseObjText`, `parseGlb`), complétés ici par un lecteur glTF 2.0 qui **suit
+la hiérarchie des nœuds** (matrices, quaternions, échelles) et les accessors
+indexés — le lecteur d'Altiplan ne lit que le premier maillage, sans
+transformation, ce qui suffit pour un aperçu mais pas pour un recalage.
+Les faces polygonales (quads des exportateurs) sont triangulées en éventail ;
+les primitives qui ne sont pas des triangles sont ignorées. Plafond :
+**120 000 triangles**.
+
+**Ce que la maquette devient** — elle est une couche du projet, pas un dessin
+collé :
+
+- **plan** : sa silhouette au sol, en un seul tracé rempli (règle « nonzero »,
+  la même astuce que les ombres), remplissage bleu-gris, entrée « maquette
+  importée » dans la légende ;
+- **axonométrie** : ses triangles, teintés à part (`TEINTES.importe`), avec une
+  note de bas de planche qui redit l'échelle décidée ;
+- **cartouche** : une ligne `ilot.obj · 1 unité = 1 m · base 619 m · 24 triangles` ;
+- **DXF** : un contour par triangle sur le calque `MAQUETTE` ;
+- **OBJ** : groupe `IMPORTE` ; **STL** : ses facettes ; **IFC 4** : une seule
+  `IFCBUILDINGELEMENTPROXY` portant une `IFCTRIANGULATEDFACESET` (sommets
+  dédoublonnés) — c'est ce qu'est un maillage, pas une extrusion ;
+- **GeoJSON** : une entité `maquette_importee` en `MultiPolygon`, dont les
+  propriétés précisent « triangles projetés au sol, non unifiés » ;
+- **projet `.json`** : la **décision**, pas le maillage — nom, empreinte
+  (nom + nombre de triangles + dimensions), unité, hauteur visée, altitude,
+  rotation, décalages. Au réimport du **même fichier**, les réglages se
+  réappliquent et le panneau dit « maquette reconnue ».
+
+**Le défaut trouvé au passage, et corrigé** : `parseGlb` et `glb-writer.mjs`
+utilisaient `0x20544C46` comme magie d'en-tête — les octets `FLT `, et non
+`glTF`. Les fichiers produits par ce dépôt étaient donc relus ici mais
+**refusés par Blender, three.js et tout autre lecteur glTF**, et aucun GLB
+standard n'entrait. L'écriture utilise désormais `0x46546C67` (la valeur du
+standard) et la lecture **accepte les deux**, pour ne pas abandonner les
+fichiers déjà exportés.
+
 ## Les vues
 
 | Vue | Ce qui est dessiné | Comment c'est calculé |
 |---|---|---|
-| Plan | bâti, voirie, eau, végétation, courbes, parcelle, trait de coupe | composition de `planche.mjs` en mm papier |
-| Axonométrie | sol maillé + bâti extrudé, ombré selon l'orientation | `modele3d.mjs` : extrusion des emprises, projection en axonométrie (azimut 45°, hauteur 35,264°), tri du peintre, sol trié à part |
+| Plan | bâti, voirie, eau, végétation, arbres, courbes, **ombres portées**, parcelle, trait de coupe | composition de `planche.mjs` en mm papier, rotation comprise |
+| Axonométrie | sol maillé + bâti extrudé + arbres, ombrés selon l'orientation | `modele3d.mjs` : extrusion des emprises, projection en axonométrie (azimut 45°, hauteur 35,264°), tri du peintre, sol trié à part |
 | Coupe | profil du terrain, bâti traversé, cotes de distance et d'altitude, repérage | `coupe()` d'`exports.mjs` (profil échantillonné, test de traversée), mise en page à l'échelle dans `planche.mjs` |
+
+**Quatre quadrants isométriques** (NE 45°, SE 315°, SO 225°, NO 135°) donnent
+le point de vue d'un clic ; l'azimut et la hauteur restent saisissables au
+clavier, et **glisser dans le dessin** fait tourner la maquette (l'horizontale
+change l'azimut, la verticale la hauteur de vue). Pendant le geste, le dessin
+pivote à l'écran sans recomposer la planche — mille volumes extrudés coûtent
+environ 1,5 s — puis la planche est recalculée au relâchement.
+
+**Équidistance des courbes** : automatique (environ dix courbes sur
+l'amplitude, arrondie à 1, 2, 5 ou 10 m) ou imposée à 1, 2, 5 ou 10 m ; la
+valeur retenue est écrite dans les statistiques et sur le cartouche.
 
 Les hauteurs manquantes prennent **la médiane des hauteurs connues du site**
 (bornée à 3–30 m, 9 m s'il n'y en a aucune) et sont comptées comme estimées :
 la planche écrit « 140/1036 hauteurs renseignées · les autres prises à 15,5 m ».
 
+## Le PDF vectoriel à l'échelle
+
+Le bouton **PDF vectoriel (1 : N)** n'imprime pas la page : il **réécrit la
+planche en PDF**. `planche.mjs` dessine déjà en millimètres papier (`width`
+= `594mm`, `viewBox` 594 × 420) ; `pdf.mjs` relit ce SVG et le traduit en
+opérateurs PDF, 1 unité = 1 mm = 72/25,4 pt. Un A2 sort donc à **594 × 420 mm
+exacts** dans Acrobat, et non à la taille de la fenêtre du navigateur.
+
+- **vectoriel** : chemins (`m`, `l`, `c` pour les cercles, `re` pour les
+  rectangles), textes en Helvetica Base-14 (WinAnsi, donc les accents
+  français), motifs de hachures en *tiling patterns* PDF. Aucune image, aucun
+  raster, aucune bibliothèque externe.
+- **un seul fichier, une seule page**, au format choisi (A4 → A0, portrait ou
+  paysage), rotation du plan comprise.
+- **ce qui est refusé plutôt que dessiné de travers** : le traducteur ne prend
+  que le sous-ensemble SVG que la planche émet (path M/L/Z, circle, rect, text,
+  `g` avec `rotate`/`translate`/`scale`, `clip-path`, `pattern`). Tout élément
+  inconnu est compté et **listé dans le message d'export** — jamais ignoré en
+  silence.
+- **ce qu'il n'est pas** : ni une impression navigateur (« Imprimer / PDF »,
+  qui dépend du pilote et du zoom), ni un PDF avec polices incorporées (les
+  Base-14 sont supposées présentes dans le lecteur — elles le sont partout), ni
+  un PDF/X prêt pour l'imprimeur.
+
+Mesures relevées sur l'exemple d'El Khroub : plan A2 paysage → 594 × 420 mm,
+1 331 tracés, 16 textes, 707 Ko ; axonométrie A2 → 13 223 tracés, 1,6 Mo ;
+coupe A3 → 42 tracés, 37 textes, 14 Ko.
+
 ## Les exports
 
 | Format | Contenu | À ouvrir dans |
 |---|---|---|
-| **DXF R12** | planche en mètres, calques BATI / VOIRIE / EAU / VERT / COURBES / PARCELLE | AutoCAD, QCAD, ArchiCAD, Illustrator |
+| **DXF R12** | planche en mètres, calques BATI / VOIRIE / EAU / VERT / COURBES / EMPRISE / ARBRES / PARCELLE / **MAQUETTE** — **au nord**, sans rotation de mise en page | AutoCAD, QCAD, ArchiCAD, Illustrator |
 | **DXF de coupe** | profil TERRAIN, bâti BATI, axe AXE, altitudes en TEXTE | idem |
+| **PDF vectoriel** | planche entière, **une page au format exact** (A4 → A0), tracés et textes vectoriels, échelle 1 : N réelle | Acrobat, Illustrator, Inkscape, viewers | 
 | **SVG** | planche vectorielle en mm | Illustrator, Inkscape, Affinity |
 | **PNG** | 300 dpi sur la largeur de la planche (4 961 × 3 510 px pour un A3) | partout |
-| **OBJ** | maillage texte, groupes BATI / TOIT / TERRAIN, altitudes absolues en mètres | **Rhino**, Blender, SketchUp, Cinema 4D, ArchiCAD |
+| **OBJ** | maillage texte, groupes BATI / TOIT / TERRAIN / ARBRES / ARBRE_TRONC / **IMPORTE**, altitudes absolues en mètres | **Rhino**, Blender, SketchUp, Cinema 4D, ArchiCAD |
 | **STL** | facettes triangulaires, normales calculées | impression 3D, contrôle de volume |
-| **IFC 4** | `IFCPROJECT` / `IFCSITE` géoréférencé / `IFCBUILDING` / `IFCBUILDINGSTOREY`, une `IFCBUILDINGELEMENTPROXY` extrudée par bâtiment, unités SI | Revit, ArchiCAD, Allplan, BIMvision, IfcOpenShell |
-| **GeoJSON** | bâti (hauteur, altitude, surface), parcelle, emprise, en WGS84 | QGIS, ArcGIS, cadastre |
-| **Projet `.json`** | site, réglages, axe, parcelle | la Mise au net elle-même (import) |
+| **IFC 4** | `IFCPROJECT` / `IFCSITE` géoréférencé / `IFCBUILDING` / `IFCBUILDINGSTOREY`, une `IFCBUILDINGELEMENTPROXY` extrudée par bâtiment — plus, si une maquette est importée, une `IFCBUILDINGELEMENTPROXY` tessellée (`IFCTRIANGULATEDFACESET`), unités SI | Revit, ArchiCAD, Allplan, BIMvision, IfcOpenShell |
+| **GeoJSON** | bâti (hauteur, altitude, surface), parcelle, emprise, maquette importée, en WGS84 | QGIS, ArcGIS, cadastre |
+| **Projet `.json`** | site, réglages, axe, parcelle, **réglages de la maquette importée** (décision d'échelle, pas le maillage) | la Mise au net elle-même (import) |
 
 **Rhino** : il n'existe pas de format `.3dm` documenté en écriture ; Rhino
 importe nativement l'OBJ (et le STL, et l'IFC), ce qui couvre maquette, rendu et
@@ -110,6 +359,15 @@ importe nativement l'OBJ (et le STL, et l'IFC), ce qui couvre maquette, rendu et
 - l'IFC de l'exemple (1 036 constructions, 756 Ko) **passe le validateur
   IfcOpenShell 0.9.0 sans un seul message** ; 60 géométries sur 60 ont pu être
   reconstruites, site géoréférencé à 36°15′51″ N / 6°41′49″ E ;
+- l'IFC **avec la maquette importée** (1 037 constructions dont une proxy
+  tessellée, 757 Ko) passe lui aussi le validateur avec **0 message**, et
+  **1 037 géométries sur 1 037** sont reconstruites ; la liste de points contient
+  des triplets de réels (et non des références `IfcCartesianPoint`, que le
+  validateur refusait) ;
+- le **PDF** A2 de la planche se relit avec `pypdf` (1 page, MediaBox
+  1 683,78 × 1 190,55 pt = **594 × 420 mm**), sa table xref est cohérente objet
+  par objet, et son rendu `pdfium` montre le plan, les ombres et la maquette
+  sans perte par rapport au SVG ;
 - l'OBJ a 28 075 sommets et 6 831 faces, **tous les indices de face dans les
   bornes** ; le STL compte 14 413 facettes avec `solid`/`endsolid` ;
 - le GeoJSON se relit comme JSON et toutes ses coordonnées sont dans les bornes
@@ -132,6 +390,9 @@ importe nativement l'OBJ (et le STL, et l'IFC), ce qui couvre maquette, rendu et
 | **exports OBJ / STL / IFC 4 / GeoJSON** | `public/js/mise-au-net/export-cao.mjs` — nouveau |
 | **répertoire de localités, carte, import** | `public/js/mise-au-net/site.mjs` — nouveau |
 | **parcelle cotée, échelle papier automatique** | `planche.mjs` + `export-dxf.mjs` — nouveau |
+| lecture OBJ et GLB (sommets, faces) | `public/js/atelier/local-layers.mjs` (`parseObjText`, `parseGlb`) |
+| **recalage et empreinte d'une maquette importée** | `public/js/mise-au-net/maquette-importee.mjs` — nouveau |
+| **traduction de la planche en PDF vectoriel** | `public/js/mise-au-net/pdf.mjs` — nouveau |
 
 Aucune de ces briques ne redessine ce qui existait : la coupe vient de la même
 fonction que celle d'Altiplan, le DXF de la même écriture, les courbes du même
@@ -145,13 +406,16 @@ noyau.
 - `public/js/mise-au-net/export-cao.mjs` — OBJ, STL, IFC 4, GeoJSON, DXF de coupe ;
 - `public/js/mise-au-net/export-dxf.mjs` — DXF de la planche ;
 - `public/js/mise-au-net/site.mjs` — localités, carte, lecture des fichiers ;
+- `public/js/mise-au-net/perimetre.mjs` — la zone d'étude : bornes, résumé chiffré, échelle, rayon dessinable ;
+- `public/js/mise-au-net/maquette-importee.mjs` — lecture OBJ/GLB, recalage, empreinte d'une maquette importée ;
+- `public/js/mise-au-net/pdf.mjs` — traduction de la planche SVG en PDF vectoriel à l'échelle ;
 - `public/js/mise-au-net/page.mjs` — câblage de l'interface ;
 - `public/data/communes-dz.json` (374 Ko), `public/data/carte-algerie.json` (15 Ko) — ressources locales ;
-- `test/mise-au-net.test.mjs` — 46 tests hors ligne (planche, vues, maquette, exports, import).
+- `test/mise-au-net.test.mjs` — 137 tests hors ligne (planche, vues, maquette, exports, import, maquette importée, PDF).
 
 ```bash
 node --test test/mise-au-net.test.mjs
-npm test          # suite complète : 1 057 tests
+npm test          # suite complète : 1 148 tests
 ```
 
 ## Limites, écrites sur la planche
@@ -171,6 +435,27 @@ npm test          # suite complète : 1 057 tests
   calculée sur l'amplitude et affichée.
 - L'**IFC** exporte des volumes simples (`IFCBUILDINGELEMENTPROXY` extrudées) :
   c'est un échange de volumes, pas un modèle BIM avec murs, dalles et pièces.
+- Les **arbres** sont des points OSM : leur hauteur est rarement renseignée
+  (6 m par défaut), leur couronne est déduite de la hauteur, et un arbre isolé
+  n'est pas un relevé d'inventaire. En Algérie, OpenStreetMap n'en tague
+  presque aucun : la couche est vide là où la donnée l'est, et le panneau le dit.
+- Les **ombres** supposent un **sol horizontal** au pied de chaque bâtiment et
+  une hauteur unique par construction : sur un terrain en pente, une ombre
+  portée est un peu trop courte en aval, un peu trop longue en amont. Elles
+  restent une étude d'ensoleillement indicative, pas un calcul d'ombres de
+  masques (arbres et relief ne font pas d'ombre aux bâtiments).
+- **Une maquette importée n'est pas géoréférencée** : son échelle et sa position
+  sont celles que l'utilisateur a décidées, et la planche écrit lesquelles. Rien
+  ne la cale sur une parcelle réelle. Les entrées **IFC et `.3dm` ne sont pas
+  acceptées** (un IFC est un modèle BIM, pas un maillage) ; le glTF **texte**
+  (`.gltf`) non plus — il faut un `.glb`. Un maillage importé reste un maillage :
+  ni pièces, ni murs, ni matériaux.
+- Une **emprise sans données** est une emprise : elle donne un cadre et une
+  échelle justes, pas un plan. Le panneau et la planche le disent ; aucun export
+  ne présente un fond vide comme un relevé.
+- Le **PDF** est du PDF 1.4 avec les polices Base-14 (Helvetica) et l'encodage
+  Latin-1 : tout le français passe, mais ni les alphabets non latins ni une
+  police de la charte du projet. Ce n'est pas un PDF/X pour imprimeur.
 - L'**axonométrie** est un dessin vectoriel calculé côté navigateur : mille
   bâtiments donnent un SVG d'environ 700 Ko, ce qui reste fluide à l'écran mais
   pèse sur une impression directe ; le PNG est alors plus léger.

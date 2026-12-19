@@ -4,10 +4,10 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Mise au net — planche à l'échelle · UrbaTrame</title>
-<meta name="description" content="Mise au net : choisir le lieu, importer un dessin, composer la planche à l'échelle (plan, axonométrie, coupe) et exporter en DXF, SVG, PNG, OBJ, STL, IFC et GeoJSON.">
+<meta name="description" content="Mise au net : choisir le lieu, importer un dessin, composer la planche à l'échelle (plan, axonométrie, coupe) et exporter en DXF, PDF vectoriel, SVG, PNG, OBJ, STL, IFC et GeoJSON.">
 <link rel="icon" href="/favicon.svg">
 <link rel="stylesheet" href="/tokens.css?v=20261108bot1">
-<link rel="stylesheet" href="/mise-au-net.css?v=20261126man3">
+<link rel="stylesheet" href="/mise-au-net.css?v=20261126man6">
 </head>
 <body>
 <header class="man-top">
@@ -34,8 +34,9 @@
 
     <section class="man-panel">
       <h2 class="man-step"><span>1</span> Le lieu</h2>
-      <p class="man-hint">Cherchez une localité, cliquez sur la carte, ou saisissez les coordonnées.
-        L’exemple d’El Khroub fonctionne sans réseau.</p>
+      <p class="man-hint">Cherchez une localité, cliquez sur la carte, ou saisissez les coordonnées —
+        puis <b>réglez la zone d’étude</b> avant de récupérer le site. L’exemple d’El Khroub fonctionne
+        sans réseau.</p>
 
       <label class="man-field">Chercher une localité
         <input id="man-search" type="search" placeholder="ex. El Khroub, Béjaïa, Ouargla…"
@@ -52,20 +53,40 @@
         <label>Latitude<input id="man-lat" type="number" step="0.0001" value="36.2642"></label>
         <label>Longitude<input id="man-lon" type="number" step="0.0001" value="6.6969"></label>
       </div>
+      <p class="man-export-titre" id="man-zone-titre">Zone d’étude</p>
+      <div class="man-chips" id="man-zones" role="radiogroup" aria-label="Zone d’étude">
+        <button class="man-chip" data-rayon="150" role="radio" aria-checked="false"
+          title="300 m de côté — un îlot">Îlot</button>
+        <button class="man-chip" data-rayon="300" role="radio" aria-checked="false"
+          title="600 m — un quartier">Quartier</button>
+        <button class="man-chip on" data-rayon="600" role="radio" aria-checked="true"
+          title="1 200 m — un secteur">Secteur</button>
+        <button class="man-chip" data-rayon="1000" role="radio" aria-checked="false"
+          title="2 000 m — site élargi">Site élargi</button>
+        <button class="man-chip" data-rayon="1500" role="radio" aria-checked="false"
+          title="3 000 m — grande emprise">Grande</button>
+      </div>
       <div class="man-grid2">
         <label>Rayon (m)<input id="man-radius" type="number" min="150" max="1500" step="50" value="600"></label>
         <label>Emprise
-          <select id="man-shape"><option value="circle">circulaire</option><option value="square">carrée</option></select>
+          <select id="man-shape">
+            <option value="circle">circulaire</option>
+            <option value="square">carrée</option>
+            <option value="rect">rectangulaire (forme de la planche)</option>
+          </select>
         </label>
       </div>
+      <p id="man-zone-state" class="man-state" role="status" aria-live="polite"></p>
       <div class="man-row">
         <button id="man-sample" class="man-btn man-btn-primary">Exemple · El Khroub</button>
         <button id="man-load" class="man-btn">Récupérer ce site</button>
       </div>
-      <div class="man-row">
+      <div class="man-btns2">
         <button id="man-geoloc" class="man-btn man-btn-small">Ma position</button>
-        <span id="man-site-state" class="man-state" role="status" aria-live="polite">Aucune donnée chargée.</span>
+        <button id="man-blank" class="man-btn man-btn-small"
+          title="Cadre, échelle et exports sans fond OpenStreetMap">Emprise seule</button>
       </div>
+      <p id="man-site-state" class="man-state" role="status" aria-live="polite">Aucune donnée chargée.</p>
     </section>
 
     <section class="man-panel">
@@ -73,11 +94,41 @@
       <p class="man-hint">Reprenez un dessin déjà commencé : parcelle relevée sur QGIS, contour
         dessiné sur une image géoréférencée, projet enregistré ici, ou extrait d’Altiplan.</p>
       <label class="man-field">Fichier
-        <input id="man-import-file" type="file" accept=".json,.geojson,.txt,application/json,application/geo+json">
+        <input id="man-import-file" type="file"
+          accept=".json,.geojson,.txt,.obj,.glb,application/json,application/geo+json">
       </label>
       <button id="man-import" class="man-btn">Importer le fichier</button>
       <p id="man-import-state" class="man-state" role="status" aria-live="polite">
-        GeoJSON (parcelle ou centre) · projet Mise au net · extrait Altiplan.</p>
+        GeoJSON (parcelle ou centre) · projet Mise au net · extrait Altiplan ·
+        maquette OBJ ou GLB.</p>
+
+      <details id="man-maquette" class="man-sub">
+        <summary>Maquette du projet (OBJ, GLB)</summary>
+        <p class="man-hint">Un maillage fait ailleurs — SketchUp, Rhino, Blender, Revit exporté
+          en glTF — que l’on pose <em>dans</em> le site. L’échelle n’est pas devinée : elle est
+          décidée ici, et la planche écrit laquelle. Ni IFC ni <code>.3dm</code> en entrée.</p>
+        <div id="man-maquette-outils" hidden>
+          <div class="man-grid2">
+            <label class="man-field">1 unité du fichier =
+              <input id="man-mq-unite" type="number" step="any" min="0.000001" value="1"> m</label>
+            <label class="man-field">hauteur visée (m, facultatif)
+              <input id="man-mq-hauteur" type="number" step="any" min="0" value="0"></label>
+            <label class="man-field">altitude de la base (m)
+              <input id="man-mq-alt" type="number" step="any" value="0"></label>
+            <label class="man-field">rotation autour de la verticale (°)
+              <input id="man-mq-rot" type="number" step="any" value="0"></label>
+            <label class="man-field">décalage X (m) <input id="man-mq-dx" type="number" step="any" value="0"></label>
+            <label class="man-field">décalage Y (m) <input id="man-mq-dy" type="number" step="any" value="0"></label>
+            <label class="man-field">centre X dans le site (m) <input id="man-mq-cx" type="number" step="any" value="0"></label>
+            <label class="man-field">centre Y dans le site (m) <input id="man-mq-cy" type="number" step="any" value="0"></label>
+          </div>
+          <div class="man-btns2">
+            <button id="man-mq-apply" class="man-btn">Recaler</button>
+            <button id="man-mq-remove" class="man-btn">Retirer la maquette</button>
+          </div>
+        </div>
+        <p id="man-mq-state" class="man-state" role="status" aria-live="polite"></p>
+      </details>
     </section>
 
     <section class="man-panel">
@@ -112,9 +163,19 @@
           </label>
         </div>
       </div>
-      <div class="man-grid2" id="man-axo-tools" hidden>
-        <label>Azimut (°)<input id="man-azimut" type="number" min="0" max="360" step="5" value="45"></label>
-        <label>Hauteur des vues (°)<input id="man-elevation" type="number" min="10" max="80" step="5" value="35"></label>
+      <div id="man-axo-tools" hidden>
+        <div class="man-chips" id="man-quadrants" role="group" aria-label="Quadrant isométrique">
+          <button class="man-chip" data-quadrant="NE" data-azimut="45">NE</button>
+          <button class="man-chip" data-quadrant="SE" data-azimut="315">SE</button>
+          <button class="man-chip" data-quadrant="SO" data-azimut="225">SO</button>
+          <button class="man-chip" data-quadrant="NO" data-azimut="135">NO</button>
+        </div>
+        <div class="man-grid2">
+          <label>Azimut (°)<input id="man-azimut" type="number" min="0" max="360" step="5" value="45"></label>
+          <label>Hauteur des vues (°)<input id="man-elevation" type="number" min="10" max="80" step="5" value="35"></label>
+        </div>
+        <p class="man-hint">Glissez dans le dessin pour tourner la maquette : l’horizontale
+          change l’azimut, la verticale la hauteur de vue.</p>
       </div>
       <p class="man-hint">Plan pour la lecture, axonométrie pour les volumes, coupe pour le relief
         et les hauteurs. Les trois partent des mêmes données.</p>
@@ -133,6 +194,8 @@
         <button class="man-chip on" data-layer="eau">eau</button>
         <button class="man-chip on" data-layer="vegetation">végétation</button>
         <button class="man-chip on" data-layer="courbes">courbes</button>
+        <button class="man-chip on" data-layer="arbres">arbres</button>
+        <button class="man-chip on" data-layer="ombres">ombres portées</button>
         <button class="man-chip" data-layer="equipements">équipements</button>
       </div>
       <div class="man-chips">
@@ -140,18 +203,52 @@
       </div>
       <div class="man-grid3">
         <label>Format
-          <select id="man-paper"><option>A4</option><option selected>A3</option></select></label>
+          <select id="man-paper">
+            <option>A4</option><option selected>A3</option>
+            <option>A2</option><option>A1</option><option>A0</option>
+          </select></label>
         <label>Orientation
           <select id="man-ori"><option value="paysage" selected>paysage</option><option value="portrait">portrait</option></select></label>
         <label>Échelle
           <select id="man-scale">
             <option value="auto" selected>auto</option>
+            <option value="100">1 : 100 (parcelle)</option>
+            <option value="200">1 : 200</option>
+            <option value="250">1 : 250</option>
             <option value="500">1 : 500</option>
             <option value="1000">1 : 1 000</option>
             <option value="2000">1 : 2 000</option>
             <option value="5000">1 : 5 000</option>
           </select></label>
       </div>
+      <div class="man-grid2">
+        <label>Équidistance des courbes
+          <select id="man-equi">
+            <option value="0" selected>auto</option>
+            <option value="1">1 m</option>
+            <option value="2">2 m</option>
+            <option value="5">5 m</option>
+            <option value="10">10 m</option>
+          </select></label>
+        <label>Arbres cartographiés
+          <span id="man-trees" class="man-state">—</span></label>
+      </div>
+      <div class="man-grid2">
+        <label>Rotation du plan (°, sens horaire)
+          <input id="man-rotation" type="number" min="0" max="359" step="5" value="0"></label>
+        <label>Date des ombres
+          <input id="man-soleil-date" type="date" value="2026-06-21"></label>
+      </div>
+      <div class="man-grid3">
+        <label>Heure solaire
+          <input id="man-soleil-heure" type="number" min="0" max="24" step="0.5" value="10"></label>
+        <label>Azimut imposé (°)
+          <input id="man-soleil-az" type="number" min="0" max="359" step="5" placeholder="calculé"></label>
+        <label>Hauteur imposée (°)
+          <input id="man-soleil-h" type="number" min="1" max="89" step="1" placeholder="calculée"></label>
+      </div>
+      <p id="man-soleil-state" class="man-state">Soleil calculé sur la latitude du site, la date et
+        l’heure solaire. Remplir les deux champs imposés pour forcer la direction et la hauteur.</p>
     </section>
 
     <section class="man-panel">
@@ -206,6 +303,7 @@
       <div class="man-exports">
         <button id="man-dxf" class="man-btn" disabled>DXF (CAO)</button>
         <button id="man-svg" class="man-btn" disabled>SVG</button>
+        <button id="man-pdf" class="man-btn" disabled>PDF vectoriel (1 : N)</button>
         <button id="man-png" class="man-btn" disabled>PNG 300 dpi</button>
         <button id="man-print" class="man-btn" disabled>Imprimer / PDF</button>
       </div>
@@ -228,7 +326,9 @@
         <button id="man-projet" class="man-btn" disabled>Projet .json</button>
       </div>
 
-      <p class="man-hint">DXF R12 en mètres, calques séparés : AutoCAD, QCAD, ArchiCAD, Illustrator.
+      <p class="man-hint">PDF vectoriel : la planche entière en un seul fichier au format exact
+        (A4 → A0), tracés et textes vectoriels, échelle 1 : N réelle — ce n’est pas une impression
+        de page web. DXF R12 en mètres, calques séparés : AutoCAD, QCAD, ArchiCAD, Illustrator.
         OBJ et STL : maquette texturée par calque, altitudes absolues. IFC 4 : un site géoréférencé,
         un niveau, une construction extrudée par bâtiment — Revit, ArchiCAD, BIMvision, IfcOpenShell.
         GeoJSON : bâti, parcelle et emprise en WGS84.</p>
@@ -256,6 +356,6 @@
 <div id="man-toast" class="man-toast" role="status" aria-live="polite"></div>
 
 <script src="/js/atelier/engine.js?v=20261108bot1"></script>
-<script type="module" src="/js/mise-au-net/page.mjs?v=20261126man3"></script>
+<script type="module" src="/js/mise-au-net/page.mjs?v=20261126man7"></script>
 </body>
 </html>

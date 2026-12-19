@@ -232,6 +232,13 @@ function aireDe(anneau) {
 
 /* ─────────────────────── import/export : projet ─────────────────────── */
 
+/* Forme d'emprise reconnue à la relecture d'un fichier : cercle, carré ou
+   rectangle. Une valeur inconnue retombe sur le cercle, jamais sur un
+   rectangle dont les proportions dépendraient du papier courant. */
+export function formeSauvee(valeur) {
+  return valeur === 'square' || valeur === 'rect' ? valeur : 'circle';
+}
+
 export const FORMAT_PROJET = 'urbatrame-mise-au-net';
 export const VERSION_PROJET = 1;
 
@@ -243,7 +250,7 @@ export function ecrireProjet({ site, options, parcelle }) {
     site: {
       lat: Number(site?.lat) || 0, lon: Number(site?.lon) || 0,
       rayon: Number(site?.radius) || 600,
-      forme: site?.shape === 'square' ? 'square' : 'circle',
+      forme: formeSauvee(site?.shape),
       nom: String(site?.name || '')
     },
     options: {
@@ -253,9 +260,41 @@ export function ecrireProjet({ site, options, parcelle }) {
       orientation: options?.orientation || 'paysage',
       echelle: options?.scale ?? 'auto',
       couches: options?.couches || {},
+      equidistance: Number(options?.equidistance) || 0,
+      rotation: Number(options?.rotation) || 0,
+      soleil: options?.soleil && typeof options.soleil === 'object'
+        ? {
+          date: String(options.soleil.date || ''),
+          heure: Number(options.soleil.heure) || 0,
+          /* null = « calculé » : on ne le confond pas avec 0°, qui est un
+             cap valable (soleil au nord, rare mais réel). */
+          azimut: options.soleil.azimut === '' || options.soleil.azimut === null
+            || options.soleil.azimut === undefined ? null : Number(options.soleil.azimut),
+          hauteur: options.soleil.hauteur === '' || options.soleil.hauteur === null
+            || options.soleil.hauteur === undefined ? null : Number(options.soleil.hauteur)
+        }
+        : null,
       titre: options?.titre || '', lieu: options?.lieu || '',
       auteur: options?.auteur || '', groupe: options?.groupe || '',
-      axe: Array.isArray(options?.axe) ? options.axe : []
+      axe: Array.isArray(options?.axe) ? options.axe : [],
+      /* Maquette importée (OBJ/GLB) : on enregistre **la décision**, pas le
+         maillage. Tutor3D de 8 Mo dans un projet JSON serait ingérable, et la
+         géométrie reste dans le fichier d'origine. Au réimport du même
+         fichier (même empreinte), ces réglages se réappliquent tels quels. */
+      maquette: options?.maquette && typeof options.maquette === 'object'
+        ? {
+          nom: String(options.maquette.nom || ''),
+          empreinte: String(options.maquette.empreinte || ''),
+          triangles: Number(options.maquette.triangles) || 0,
+          unite: Number(options.maquette.unite) || 1,
+          hauteurCible: Number(options.maquette.hauteurCible) || 0,
+          altitude: Number(options.maquette.altitude) || 0,
+          rotation: Number(options.maquette.rotation) || 0,
+          decalage: [Number(options.maquette.decalage?.[0]) || 0, Number(options.maquette.decalage?.[1]) || 0],
+          centre: [Number(options.maquette.centre?.[0]) || 0, Number(options.maquette.centre?.[1]) || 0],
+          echelle: Number(options.maquette.echelle) || 1
+        }
+        : null
     },
     parcelle: (parcelle || []).map(([x, y]) => [arrondi(x, 1), arrondi(y, 1)])
   }, null, 2);
@@ -272,33 +311,44 @@ export function lireProjet(texte) {
     ok: true,
     site: {
       lat: Number(s.lat), lon: Number(s.lon), radius: Number(s.rayon) || 600,
-      shape: s.forme === 'square' ? 'square' : 'circle', name: String(s.nom || 'Projet importé')
+      shape: formeSauvee(s.forme), name: String(s.nom || 'Projet importé')
     },
     options: d.options || {},
+    maquette: d.options?.maquette && typeof d.options.maquette === 'object'
+      ? d.options.maquette : null,
     parcelle: (Array.isArray(d.parcelle) ? d.parcelle : [])
       .filter(p => Array.isArray(p) && estNombre(p[0]) && estNombre(p[1]))
   };
 }
 
-/* Extrait Altiplan ou exemple embarqué : { site: { lat, lon, R, name },
-   elements, terrain }. C'est exactement ce que renvoie /api/atelier/extract. */
+/* Extrait Altiplan ou exemple embarqué. Deux écritures sont acceptées, parce
+   que les deux circulent :
+     · { site: { lat, lon, R, name }, elements, terrain } — exemple embarqué,
+       fichier exporté par Altiplan ;
+     · { lat, lon, radius, elements, terrain } — **la réponse brute de
+       /api/atelier/extract**, telle qu'on l'obtient en l'enregistrant depuis
+       les outils du navigateur. Sans cette seconde forme, l'extrait qu'on
+       venait de récupérer n'était pas réimportable. */
 export function lireExtrait(texte) {
   let d;
   try { d = JSON.parse(texte); } catch { return { ok: false, erreur: 'JSON illisible' }; }
-  const s = d?.site;
-  if (!s || !estNombre(Number(s.lat)) || !estNombre(Number(s.lon))) {
+  const s = d?.site && typeof d.site === 'object' ? d.site : null;
+  const lat = s ? Number(s.lat) : Number(d?.lat);
+  const lon = s ? Number(s.lon) : Number(d?.lon);
+  if (!estNombre(lat) || !estNombre(lon)) {
     if (d?.format === FORMAT_PROJET) return lireProjet(texte);
     return { ok: false, erreur: 'ni extrait Altiplan ni projet Mise au net' };
   }
   const elements = Array.isArray(d.elements) ? d.elements : [];
   if (!elements.length) return { ok: false, erreur: 'extrait sans éléments' };
+  const rayon = s ? (s.R ?? s.rayon ?? s.radius) : d.radius;
   return {
     ok: true,
     site: {
-      lat: Number(s.lat), lon: Number(s.lon),
-      radius: Number(s.R || s.rayon) || 600,
-      shape: s.shape === 'square' ? 'square' : 'circle',
-      name: String(s.name || 'Extrait importé')
+      lat, lon,
+      radius: Number(rayon) || 600,
+      shape: formeSauvee(s ? s.shape : d.shape),
+      name: String((s ? s.name : d.name) || 'Extrait importé')
     },
     elements,
     terrain: d.terrain || null,

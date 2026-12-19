@@ -169,12 +169,28 @@ export function insideShape(x, y, radius, shape = 'circle') {
     : x * x + y * y <= radius * radius;
 }
 
-/* Découpage d'un segment par une boîte carrée centrée sur l'origine
+/* ─────────────────── emprise rectangulaire ───────────────────
+   Un cadre de plan n'est pas toujours un cercle ni un carré : une planche
+   A3 paysage se lit sur un rectangle. `hx` et `hy` sont les demi-largeur
+   (est–ouest) et demi-hauteur (nord–sud), en mètres. Le carré n'est que le
+   cas particulier hx = hy, d'où les fonctions « Square » qui délèguent. */
+
+export function insideRect(x, y, hx, hy) {
+  return Math.abs(x) <= hx && Math.abs(y) <= hy;
+}
+
+/* Même règle que `insideShape`, étendue au rectangle. */
+export function insideEmprise(x, y, radius, shape = 'circle', hx, hy) {
+  if (shape === 'rect') return insideRect(x, y, hx > 0 ? hx : radius, hy > 0 ? hy : radius);
+  return insideShape(x, y, radius, shape);
+}
+
+/* Découpage d'un segment par une boîte centrée sur l'origine
    (algorithme de Liang–Barsky); renvoie null hors emprise. */
-export function clipSegmentToSquare(a, b, radius) {
+export function clipSegmentToRect(a, b, hx, hy) {
   let t0 = 0, t1 = 1;
   const dx = b[0] - a[0], dy = b[1] - a[1];
-  const tests = [[-dx, a[0] + radius], [dx, radius - a[0]], [-dy, a[1] + radius], [dy, radius - a[1]]];
+  const tests = [[-dx, a[0] + hx], [dx, hx - a[0]], [-dy, a[1] + hy], [dy, hy - a[1]]];
   for (const [p, q] of tests) {
     if (Math.abs(p) < 1e-12) { if (q < 0) return null; continue; }
     const t = q / p;
@@ -184,31 +200,40 @@ export function clipSegmentToSquare(a, b, radius) {
   return [[a[0] + t0 * dx, a[1] + t0 * dy], [a[0] + t1 * dx, a[1] + t1 * dy]];
 }
 
-export function clipPolylineToSquare(points, radius) {
+export function clipSegmentToSquare(a, b, radius) {
+  return clipSegmentToRect(a, b, radius, radius);
+}
+
+export function clipPolylineToRect(points, hx, hy) {
   const out = [];
   let current = [];
+  const dehors = p => !insideRect(p[0], p[1], hx, hy);
   for (let i = 0; i + 1 < (points || []).length; i++) {
-    const segment = clipSegmentToSquare(points[i], points[i + 1], radius);
+    const segment = clipSegmentToRect(points[i], points[i + 1], hx, hy);
     if (!segment) { if (current.length > 1) out.push(current); current = []; continue; }
     if (!current.length) current = segment;
     else if (Math.hypot(current.at(-1)[0] - segment[0][0], current.at(-1)[1] - segment[0][1]) < 1e-6) current.push(segment[1]);
     else { if (current.length > 1) out.push(current); current = segment; }
-    if (Math.hypot(points[i + 1][0], points[i + 1][1]) > radius + 1e-8) { if (current.length > 1) out.push(current); current = []; }
+    if (dehors(points[i + 1])) { if (current.length > 1) out.push(current); current = []; }
   }
   if (current.length > 1) out.push(current);
   return out;
 }
 
-/* Sutherland–Hodgman pour anneaux contre le carré convexe de l'emprise. */
-export function clipPolygonToSquare(points, radius) {
+export function clipPolylineToSquare(points, radius) {
+  return clipPolylineToRect(points, radius, radius);
+}
+
+/* Sutherland–Hodgman pour anneaux contre le rectangle convexe de l'emprise. */
+export function clipPolygonToRect(points, hx, hy) {
   let out = (points || []).filter(p => Array.isArray(p) && Number.isFinite(p[0]) && Number.isFinite(p[1]));
   if (out.length > 3 && Math.hypot(out[0][0] - out.at(-1)[0], out[0][1] - out.at(-1)[1]) < 1e-8) out.pop();
   if (out.length < 3) return [];
   const edges = [
-    { inside: p => p[0] >= -radius, hit: (a, b) => [ -radius, a[1] + (b[1] - a[1]) * (-radius - a[0]) / (b[0] - a[0]) ] },
-    { inside: p => p[0] <= radius, hit: (a, b) => [ radius, a[1] + (b[1] - a[1]) * (radius - a[0]) / (b[0] - a[0]) ] },
-    { inside: p => p[1] >= -radius, hit: (a, b) => [ a[0] + (b[0] - a[0]) * (-radius - a[1]) / (b[1] - a[1]), -radius ] },
-    { inside: p => p[1] <= radius, hit: (a, b) => [ a[0] + (b[0] - a[0]) * (radius - a[1]) / (b[1] - a[1]), radius ] }
+    { inside: p => p[0] >= -hx, hit: (a, b) => [ -hx, a[1] + (b[1] - a[1]) * (-hx - a[0]) / (b[0] - a[0]) ] },
+    { inside: p => p[0] <= hx, hit: (a, b) => [ hx, a[1] + (b[1] - a[1]) * (hx - a[0]) / (b[0] - a[0]) ] },
+    { inside: p => p[1] >= -hy, hit: (a, b) => [ a[0] + (b[0] - a[0]) * (-hy - a[1]) / (b[1] - a[1]), -hy ] },
+    { inside: p => p[1] <= hy, hit: (a, b) => [ a[0] + (b[0] - a[0]) * (hy - a[1]) / (b[1] - a[1]), hy ] }
   ];
   for (const edge of edges) {
     const input = out; out = [];
@@ -224,6 +249,10 @@ export function clipPolygonToSquare(points, radius) {
   for (const p of out) if (!clean.length || Math.hypot(p[0] - clean.at(-1)[0], p[1] - clean.at(-1)[1]) > 1e-8) clean.push(p);
   if (clean.length > 2 && Math.hypot(clean[0][0] - clean.at(-1)[0], clean[0][1] - clean.at(-1)[1]) < 1e-8) clean.pop();
   return clean.length >= 3 ? clean : [];
+}
+
+export function clipPolygonToSquare(points, radius) {
+  return clipPolygonToRect(points, radius, radius);
 }
 
 /* Découpage d'un polygone contre un disque, approché par un polygone convexe.

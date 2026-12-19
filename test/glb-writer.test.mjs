@@ -22,7 +22,10 @@ describe('export GLB (phase D, volet 19)', () => {
   test('buildGlb : en-tête et chunks conformes glTF 2.0 binaire', () => {
     const glb = buildGlb([triangle]);
     const dv = new DataView(glb.buffer, glb.byteOffset, glb.byteLength);
-    assert.equal(dv.getUint32(0, true), 0x20544C46);      // 'glTF'
+    /* magie standard : « glTF » en little-endian (l'ancienne valeur de ce
+       dépôt, 0x20544C46, donnait « FLT » et n'était lisible que par nous) */
+    assert.equal(dv.getUint32(0, true), 0x46546C67);      // 'glTF'
+    assert.equal(dv.getUint32(0, true), Buffer.from('glTF', 'ascii').readUInt32LE(0));
     assert.equal(dv.getUint32(4, true), 2);                // version 2
     assert.equal(dv.getUint32(8, true), glb.length);       // longueur totale
     const jsonLen = dv.getUint32(12, true);

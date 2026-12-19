@@ -5,7 +5,11 @@
    VEC3 float32, couleurs sommets VEC3 optionnelles, indices uint32.
    Aucun format propriétaire (3DM/IFC/DAE/.lbrn2) n’est produit. */
 
-const GLB_MAGIC = 0x20544C46;   // 'glTF'
+/* Magie de l'en-tête : « glTF » lu en little-endian = 0x46546C67. La valeur
+   0x20544C46 écrite ici jusqu'ici donnait les octets « FLT » + espace : les
+   fichiers étaient relus par ce dépôt, mais refusés par Blender, three.js et
+   tout autre lecteur glTF. Les deux formes restent acceptées en lecture. */
+const GLB_MAGIC = 0x46546C67;   // 'glTF'
 const CHUNK_JSON = 0x4E4F534A;  // 'JSON'
 const CHUNK_BIN = 0x004E4942;   // 'BIN'
 

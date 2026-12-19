@@ -5,6 +5,58 @@ versionnage [SemVer](https://semver.org/lang/fr/).
 
 ## [Non publié]
 
+### Corrigé — « Mise au net » : la zone d'étude se choisit (et existe même sans réseau)
+
+Signalé en usage : après une recherche de localité, impossible de choisir le périmètre étudié. Deux causes, toutes deux réelles.
+
+- **Le rayon n'était lu qu'une fois**, au moment de la récupération : `#man-radius` n'avait aucun écouteur. Le changer ensuite ne modifiait ni la planche, ni l'échelle, ni les exports — le réglage semblait mort. Le périmètre est désormais un réglage **vivant** : cinq zones nommées (*Îlot* 300 m, *Quartier* 600 m, *Secteur* 1 200 m, *Site élargi* 2 000 m, *Grande emprise* 3 000 m), un rayon libre de 150 à 1 500 m, trois formes, et une recomposition immédiate **sans nouvelle requête** tant que la zone tient dans les données déjà chargées.
+- **Un échec de récupération ne laissait aucune zone d'étude.** Désormais l'emprise demandée est posée quand même (lat, lon, rayon, forme) : cadre, échelle, cartouche, parcelle, maquette importée, DXF, PDF et IFC fonctionnent, seul le fond est vide — et c'est écrit. Un bouton **Emprise seule** permet de partir de là volontairement.
+- **La zone dessinée ne peut pas dépasser la zone couverte** : au-delà du rayon réellement chargé, la planche reste à l'emprise documentée, le message dit où s'arrêtent les données et le bouton *Récupérer ce site* passe en avant. Le résumé sous les champs (diamètre ou côtés, surface en ha, échelle papier) sort des **mêmes fonctions que la planche**, et un test le vérifie sur cinq combinaisons ; le cadrage partiel (zone de 3 km sur A3 à 1 : 10 000) est annoncé au lieu d'être subi.
+- **Carte du pays** : un anneau marque le centre, et la note précise qu'à cette échelle le périmètre ne peut pas y être représenté — la zone se lit sur la planche.
+- Nouveau module `public/js/mise-au-net/perimetre.mjs` ; **axes corrigés au passage** : l'axonométrie d'une emprise vide tombait au 1 : 100 (elle reprend l'échelle du plan), et les espaces insécables de `toLocaleString` sont normalisées dans les libellés de zone.
+- **11 tests de plus** (`test/mise-au-net.test.mjs` : 137), suite complète à **1 148 tests** ; vérifié au navigateur : rayon 600 → 300 recompose la planche en 1 : 2 500, *Grande emprise* refuse de mentir sur la couverture, recherche « Béjaïa » en échec `502` donne une emprise utilisable.
+
+### Ajouté — « Mise au net » : maquette importée et PDF vectoriel à l'échelle
+
+- **Import d'une maquette du projet (OBJ, GLB) et recalage.** Un maillage fait dans SketchUp, Rhino, Blender ou exporté de Revit en glTF se pose **dans** le site. L'échelle est **décidée**, jamais devinée : soit « 1 unité du fichier = X m », soit une **hauteur visée** en mètres (l'échelle est alors calculée sur la hauteur du modèle) — c'est cette dernière qui gagne quand les deux sont remplies. S'y ajoutent l'altitude de la base, la rotation autour de la verticale, le centre et un décalage fin. Le recalage ramène le modèle à son centre, le tourne, le met à l'échelle, puis le pose : dans cet ordre, pour qu'une rotation ne déplace pas la base. Nouveau module `public/js/mise-au-net/maquette-importee.mjs` (lecture OBJ par `parseObjText`, lecteur glTF 2.0 qui suit la hiérarchie des nœuds et les accessors indexés, mesures, recalage, empreinte, contrôle de vraisemblance — plafond 120 000 triangles).
+- **Ce que la maquette devient** : silhouette remplie au **plan** (un seul tracé « nonzero », entrée dans la légende), triangles teintés en **axonométrie**, ligne « `ilot.obj · 1 unité = 1 m · base 619 m · 24 triangles` » au **cartouche** (l'échelle décidée est écrite sur la planche), contour par triangle au calque **`MAQUETTE`** du DXF, groupe `IMPORTE` dans l'OBJ, facettes dans le STL, **`IFCTRIANGULATEDFACESET`** dans l'IFC 4 (sommets dédoublonnés, une seule `IFCBUILDINGELEMENTPROXY`), entité `maquette_importee` en `MultiPolygon` dans le GeoJSON. Le projet `.json` enregistre **la décision** (nom, empreinte, unité, hauteur visée, altitude, rotation, décalages), pas le maillage ; au réimport du même fichier, les réglages se réappliquent et le panneau répond « maquette reconnue ».
+- **PDF vectoriel à l'échelle**, en plus de l'impression navigateur : le bouton **PDF vectoriel (1 : N)** réécrit la planche SVG (déjà dessinée en millimètres papier) en opérateurs PDF, 1 unité = 1 mm = 72/25,4 pt. Une page au format exact (A4 → A0, portrait ou paysage), tracés et textes vectoriels, hachures en motifs PDF, accents en WinAnsi, aucune dépendance externe. Nouveau module `public/js/mise-au-net/pdf.mjs`, qui refuse de dessiner ce qu'il ne comprend pas : les éléments hors du sous-ensemble émis par la planche sont **listés dans le message d'export**. Mesures : plan A2 → 1 331 tracés, 16 textes, 707 Ko ; axonométrie → 13 223 tracés ; coupe → 37 textes.
+- **Défaut corrigé au passage** : `parseGlb` et `glb-writer.mjs` écrivaient et attendaient `0x20544C46` comme magie d'en-tête — les octets `FLT `, et non `glTF`. Les GLB de ce dépôt étaient illisibles par Blender, three.js ou tout autre lecteur, et aucun GLB standard ne pouvait entrer. L'écriture utilise désormais la valeur du standard (`0x46546C67`), la lecture **accepte les deux**.
+- Documentation `docs/MISE-AU-NET.md` (sections « La maquette du projet, importée » et « Le PDF vectoriel à l'échelle », tableau des exports, limites) ; **35 tests de plus** dans `test/mise-au-net.test.mjs` (125), suite complète à **1 136 tests**, `check-syntax` sur 257 fichiers.
+
+### Ajouté — « Mise au net » : ce que la planche ne savait pas encore faire
+
+Relevé comparatif avec **Mapsta** (https://mapsta.app/), navigation réelle dans
+l'éditeur ; seuls les manques qui ont un sens en Algérie ont été repris.
+
+- **Série A complète** : A4, A3, **A2, A1, A0**, en paysage comme en portrait. Le format ne change que le cadre — le dessin reste à l'échelle, et une planche plus grande dessine plus fin.
+- **Échelles de parcelle** : **1 : 100**, 1 : 125, 1 : 150 et 1 : 200 rejoignent la liste (jusqu'ici 200 minimum).
+- **Emprise rectangulaire** : en plus du cercle et du carré, un rectangle aux proportions du cadre de planche, inscrit dans le rayon récupéré. El Khroub en A3 passe de 1 : 5 000 à **1 : 2 500** sans nouvelle donnée. Nouvelles fonctions `insideRect`, `clipSegmentToRect`, `clipPolylineToRect`, `clipPolygonToRect` dans `geometry.mjs` (les fonctions « Square » y délèguent) ; `entitesTopo` d'`exports.mjs` accepte `shape: 'rect'` avec `hx`/`hy`, donc le DXF suit la même emprise.
+- **Couche arbres** : sujets `natural=tree` et rangées échantillonnées tous les 7 m, plafond 4 000. Dessinés sur le plan (couronne + tronc, rayon borné 0,55–4,5 mm), extrudés en axonométrie, écrits au calque `ARBRES` du DXF (un POINT par sujet) et dans les groupes `ARBRES`/`ARBRE_TRONC` de l'OBJ et du STL. La demande d'extraction inclut désormais `trees` — sans cela la couche était vide par construction. Sur El Khroub la réponse reste **0 arbre** : OpenStreetMap n'en tague presque aucun en Algérie, et le panneau l'écrit ; contrôle sur un extrait réel du Jardin du Luxembourg : 840 arbres tagués → 1 535 sujets, 1 583 couronnes, 7 675 faces.
+- **Équidistance des courbes imposée** : 1, 2, 5 ou 10 m, ou automatique — la valeur retenue est affichée.
+- **Quadrants isométriques** NE / SE / SO / NO d'un clic, et **orbite à la souris** dans l'axonométrie (azimut à l'horizontale, hauteur de vue à la verticale) : le dessin pivote pendant le geste, la planche est recomposée au relâchement.
+- **Panneau « Le site »** : latitude/longitude du centre et **altitude au centre** (interpolée dans la grille de terrain), nombre d'arbres.
+- **Réimport d'un extrait brut** : la réponse de `POST /api/atelier/extract` (`{ lat, lon, radius, elements, terrain }`) est maintenant reconnue par l'import, en plus de l'écriture `{ site: … }`. Avant ce correctif, l'extrait qu'on venait de récupérer n'était pas réimportable.
+- **Correctifs d'affichage** : `[hidden]` l'emporte désormais sur les règles de grille (les outils de l'axonométrie restaient visibles en vue plan) ; le calque `EMPRISE` est réellement écrit dans le DXF.
+- Documentation `docs/MISE-AU-NET.md` (formes d'emprise, arbres, quadrants, limites) ; **73 tests hors ligne** dans `test/mise-au-net.test.mjs`, suite complète à **1 084 tests**.
+
+### Ajouté — « Mise au net » : le soleil, les ombres, la rotation du plan
+
+- **Soleil calculé**, pas un curseur : latitude du site + date + heure solaire, via `sunPosition()` d'`archi-rue.mjs` (aucun second moteur solaire). Par défaut 21 juin 10 h : à El Khroub **azimut 108°, hauteur 61°** ; le 21 décembre à 9 h, **137° / 17°** et des ombres quatre fois plus longues. Un forçage manuel reste possible et la planche écrit alors « soleil imposé ».
+- **Ombres portées sur le plan** : un quadrilatère par arête, de l'arête haute à son ombre, plus l'emprise au sol — le tout dans **un seul tracé** à remplissage « nonzero » (les recouvrements fusionnent au lieu de s'assombrir), découpé à l'emprise, longueur `h / tan(hauteur)`. **Ombres sur l'axonométrie** aussi, posées sur le sol de chaque bâtiment, avec un éclairage des façades qui suit la direction du soleil (hauteur d'éclairage plancher à 30° pour rester lisible).
+- Les faces d'ombre ne sortent **jamais** dans l'OBJ, le STL ni l'IFC.
+- **Rotation du plan** (0–359°, sens horaire) : la rose des vents tourne avec le plan, l'échelle « auto » tient compte de la boîte englobante tournée (invariante pour un cercle), et le clic sur la planche (parcelle, axe de coupe) passe par l'inverse exact (`pointPapierVersLocal()`, testé en aller-retour). Le DXF, lui, reste au nord.
+- Fichier projet : `rotation` et `soleil` (date, heure, azimut/hauteur imposés) sont écrits et relus.
+- Nouveau module `public/js/mise-au-net/soleil.mjs` (jour de l'année, position, décalage et longueur d'ombre, vecteur d'éclairage, légende) ; **17 tests** de plus, `test/mise-au-net.test.mjs` passe à **90**, suite complète à **1 101 tests**.
+- Limites écrites : sol supposé horizontal au pied de chaque bâtiment ; arbres et relief ne font pas d'ombre aux bâtiments.
+
+### Reste à faire, dit franchement
+
+- **DXF en entrée** pour une maquette : le lecteur DXF du dépôt existe (`parseDxfText`), mais un DXF de plan n'est pas un maillage — il faudrait extruder des polylignes fermées, avec une hauteur que le fichier ne porte pas. Non repris.
+- **IFC en entrée**, **glTF texte** (`.gltf`) et **Rhino `.3dm`** : hors de portée ou sans lecteur (voir `docs/MISE-AU-NET.md`).
+- **Géoréférencement d'une maquette importée** : l'échelle et la position sont décidées par l'utilisateur ; rien ne les déduit d'un fichier.
+- **Cadastre, orthophoto** : sans donnée disponible en Algérie (voir `docs/MISE-AU-NET.md`).
+
 ### Ajouté — « Mise au net » : la planche à l'échelle
 
 - Nouvelle page `/mise-au-net.html`, reliée depuis la navigation de toutes les pages sous le nom **Mise au net** (et depuis Altiplan, dont elle prolonge le relevé). Elle ne refait ni la coupe ni la maquette 3D, qui restent dans l’Atelier topographique.

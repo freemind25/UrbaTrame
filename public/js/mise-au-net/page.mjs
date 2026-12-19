@@ -12,9 +12,21 @@
    extrait Altiplan. */
 
 import { normaliser } from '../atelier/osm-data.mjs';
-import { renderPlanche, scene, axeParDefaut, STYLES, MARGIN, formatPapier } from './planche.mjs';
+import {
+  renderPlanche, scene, axeParDefaut, STYLES, MARGIN, formatPapier,
+  demiEmprise, dimensionsEmprise, altitudeCentre, formeEmprise,
+  pointPapierVersLocal, rotationPlan, descriptionMaquette
+} from './planche.mjs';
+import { soleilDeSite, legendeSoleil } from './soleil.mjs';
 import { modeleDeScene } from './modele3d.mjs';
 import { dxfMiseAuNet } from './export-dxf.mjs';
+import {
+  trianglesOBJ, trianglesGLB, mesurerMaquette, recalerMaquette, avertissementEchelle
+} from './maquette-importee.mjs';
+import { plancheVersPdf } from './pdf.mjs';
+import {
+  ZONES, bornerRayon, resumePerimetre, phraseZone, rayonDessinable, FORME_FR
+} from './perimetre.mjs';
 import {
   objMiseAuNet, stlMiseAuNet, ifcMiseAuNet, geojsonMiseAuNet, dxfCoupeMiseAuNet
 } from './export-cao.mjs';
@@ -50,7 +62,10 @@ const etat = {
   ctx: null,
   vue: 'plan',
   style: 'site',
-  couches: { bati: true, voirie: true, eau: true, vegetation: true, courbes: true, equipements: false },
+  couches: {
+    bati: true, voirie: true, eau: true, vegetation: true,
+    courbes: true, arbres: true, ombres: true, equipements: false
+  },
   etiquettes: false,
   parcelle: [],
   axe: null,
@@ -62,7 +77,18 @@ const etat = {
   lieux: null,
   carte: null,
   maquette: null,
-  maquettePour: null
+  maquettePour: null,
+  /* rayon des données réellement disponibles : la zone dessinée ne peut pas
+     le dépasser sans une nouvelle récupération */
+  rCharge: 0,
+  /* maquette du projet importée : les triangles du fichier, ceux qui sont
+     posés dans le site, et la décision d'échelle qui les relie */
+  importeeBrute: null,
+  importeeNom: '',
+  importeeEmpreinte: '',
+  importee: [],
+  maquetteInfo: null,
+  projetMaquette: null
 };
 
 /* ─────────────────────────── utilitaires ─────────────────────────── */
@@ -79,6 +105,7 @@ const statut = message => { $('#man-status').textContent = message; };
 const etatSite = message => { $('#man-site-state').textContent = message; };
 const etatExport = message => { $('#man-export-state').textContent = message; };
 const etatImport = message => { $('#man-import-state').textContent = message; };
+const etatMaquette = message => { const t = $('#man-mq-state'); if (t) t.textContent = message; };
 
 function telecharger(contenu, nom, type) {
   const url = URL.createObjectURL(new Blob([contenu], { type: `${type};charset=utf-8` }));
@@ -129,7 +156,7 @@ function contexteDepuis({ lat, lon, radius, shape, name, elements, terrain }) {
   return {
     sLat: lat, sLng: lon, curR: radius,
     siteName: name || 'Emprise personnalisée',
-    shape: shape === 'square' ? 'square' : 'circle',
+    shape: formeEmprise({ shape }),
     D: normaliser(elements || []),
     terrain: terrain || null,
     lang: 'fr'
@@ -151,6 +178,7 @@ function appliquerContexte(ctx, message) {
   if (!etat.axe) etat.axe = axeParDefaut(ctx, etat.parcelle);
   etatSite(message);
   activerExports(true);
+  majZone();
   afficher();
 }
 
@@ -171,6 +199,7 @@ async function chargerExemple() {
       lat: demo.site.lat, lon: demo.site.lon, radius: demo.site.R,
       shape: 'circle', name: demo.site.name, elements: demo.elements, terrain: demo.terrain
     });
+    etat.rCharge = Number(demo.site.R) || 600;
     const n = ctx.D.raw?.length || 0;
     appliquerContexte(ctx, `Exemple local · ${n.toLocaleString('fr-FR')} objets OpenStreetMap · aucun réseau sollicité`);
     majAxe();
@@ -184,8 +213,8 @@ async function chargerExemple() {
 async function chargerSite() {
   if (etat.charger) return;
   const lat = Number($('#man-lat').value), lon = Number($('#man-lon').value);
-  const radius = Math.max(150, Math.min(1500, Number($('#man-radius').value) || 600));
-  const shape = $('#man-shape').value === 'square' ? 'square' : 'circle';
+  const radius = bornerRayon($('#man-radius').value);
+  const shape = formeEmprise({ shape: $('#man-shape').value });
   if (!Number.isFinite(lat) || !Number.isFinite(lon)) { etatSite('Coordonnées invalides.'); return; }
   etat.charger = true;
   etatSite('Interrogation des services cartographiques…');
@@ -193,7 +222,10 @@ async function chargerSite() {
     const r = await fetch('/api/atelier/extract', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        lat, lon, radius, include: ['buildings', 'roads', 'landuse', 'water', 'parcels'],
+        lat, lon, radius,
+        /* `trees` fait partie de la demande : sans lui le serveur ne descend
+           jamais les arbres, et la couche restait vide par construction. */
+        include: ['buildings', 'roads', 'landuse', 'water', 'trees', 'parcels'],
         terrain: true, terrainN: 24
       })
     });
@@ -205,6 +237,8 @@ async function chargerSite() {
     const donnees = await r.json();
     const nom = $('#man-place').value || 'Emprise personnalisée';
     const ctx = contexteDepuis({ lat, lon, radius, shape, name: nom, elements: donnees.elements, terrain: donnees.terrain });
+    ctx.sansDonnees = false;
+    etat.rCharge = radius;
     etat.parcelle = [];
     etat.axe = null;
     majParcelle();
@@ -212,8 +246,10 @@ async function chargerSite() {
       + (donnees.warnings?.includes('RELIEF_UNAVAILABLE') ? ' · relief indisponible (courbes absentes)' : ''));
     majAxe();
   } catch (error) {
-    etatSite(`Récupération impossible (${error.message}). L’exemple local reste utilisable hors ligne.`);
-    toast('Site indisponible — utilisez l’exemple');
+    /* Pas de demi-solution : la zone d'étude demandée existe quand même. Le
+       fond sera vide, mais le cadre, l'échelle, le cartouche, la parcelle, la
+       maquette importée et les exports fonctionnent — et le message le dit. */
+    empriseSeule({ motif: `récupération impossible (${error.message})` });
   } finally {
     etat.charger = false;
   }
@@ -284,7 +320,8 @@ async function choisirLieu(lieu) {
   const radius = Number($('#man-radius').value) || 600;
   majChampsSite({ lat: lieu.lat, lon: lieu.lon, radius, name: nomLieu(lieu) });
   $('#man-search').value = lieu.nom;
-  etatSite(`${nomLieu(lieu)} · ${lieu.lat.toFixed(4)}, ${lieu.lon.toFixed(4)} — récupération des données…`);
+  const resume = majZone(nomLieu(lieu));
+  etatSite(`${nomLieu(lieu)} · ${lieu.lat.toFixed(4)}, ${lieu.lon.toFixed(4)} · ${resume.libelle} — récupération des données…`);
   await chargerSite();
 }
 
@@ -302,9 +339,13 @@ async function chargerCarte() {
   boite.innerHTML = `<svg viewBox="0 0 ${c.w} ${c.h}" role="img" aria-label="Contour de l’Algérie">`
     + `<path d="${c.path}" fill="#DDE6DE" stroke="#5C7A66" stroke-width="1.1"/>`
     + '<g id="man-map-points"></g>'
+    + '<circle id="man-map-ring" r="7.5" fill="none" stroke="#B8573A" stroke-width="1" '
+    + 'stroke-dasharray="2 2" cx="-99" cy="-99" style="display:none"/>'
     + '<circle id="man-map-marker" r="3.4" fill="#B8573A" stroke="#FFFFFF" stroke-width="1.2" '
     + 'cx="-99" cy="-99" style="display:none"/>'
-    + '</svg><p class="man-map-note">Contour geoBoundaries (CC BY 4.0) — un clic fixe le site.</p>';
+    + '</svg><p class="man-map-note">Contour geoBoundaries (CC BY 4.0) — un clic fixe le site. '
+    + 'Le repère marque le <b>centre</b> ; la zone d’étude se règle ci-dessous et se lit sur la planche '
+    + '(à cette échelle du pays, 1 200 m tiendraient dans un dixième de pixel).</p>';
   marquerCarte(Number($('#man-lat').value), Number($('#man-lon').value));
   chargerLieux().then(tracerPoints);
   boite.querySelector('svg').addEventListener('click', async evenement => {
@@ -320,7 +361,8 @@ async function chargerCarte() {
       ? `${proche.nom}${proche.wilaya ? ', ' + proche.wilaya : ''}`
       : `${geo.lat.toFixed(3)}, ${geo.lon.toFixed(3)}`;
     majChampsSite({ lat: geo.lat, lon: geo.lon, name: nom });
-    etatSite(`Point choisi sur la carte · ${nom}`);
+    const resume = majZone(nom);
+    etatSite(`Point choisi sur la carte · ${nom} · ${resume.libelle} — « Récupérer ce site » charge le fond`);
   });
 }
 
@@ -344,6 +386,12 @@ function marquerCarte(lat, lon) {
   m.setAttribute('cx', x.toFixed(1));
   m.setAttribute('cy', y.toFixed(1));
   m.style.display = '';
+  const anneau = $('#man-map-ring');
+  if (anneau) {
+    anneau.setAttribute('cx', x.toFixed(1));
+    anneau.setAttribute('cy', y.toFixed(1));
+    anneau.style.display = '';
+  }
 }
 
 function geolocaliser() {
@@ -361,6 +409,100 @@ function geolocaliser() {
   }, { enableHighAccuracy: false, timeout: 8000, maximumAge: 600000 });
 }
 
+/* ─────────────────────── la zone d'étude ─────────────────────── */
+
+/* Tout ce qui décrit le périmètre est lu ici, et nulle part ailleurs : le
+   rayon, la forme, le format de planche (le rectangle en dépend) et le rayon
+   réellement chargé. */
+function zoneCourante() {
+  return {
+    radius: Number($('#man-radius')?.value),
+    shape: $('#man-shape')?.value || 'circle',
+    paper: $('#man-paper')?.value || 'A3',
+    orientation: $('#man-ori')?.value || 'paysage',
+    charge: etat.rCharge
+  };
+}
+
+/* Le résumé affiché sous les champs : diamètre ou côtés, surface, échelle
+   papier — les mêmes nombres que la planche, puisqu'ils sortent des mêmes
+   fonctions. */
+function majZone(nom) {
+  const zone = zoneCourante();
+  const resume = resumePerimetre(zone);
+  const cible = $('#man-zone-state');
+  if (cible) {
+    /* pendant une récupération, l'emprise affichée n'est pas encore celle du
+       nouveau site : on ne la qualifie pas de « vide » à ce moment-là */
+    cible.textContent = phraseZone(resume, {
+      sansDonnees: Boolean(etat.ctx?.sansDonnees) && !etat.charger,
+      nom: nom || ''
+    });
+    cible.classList.toggle('man-state-warn', !resume.couvert || Boolean(etat.ctx?.sansDonnees));
+  }
+  $$('#man-zones [data-rayon]').forEach(b => {
+    const actif = Number(b.dataset.rayon) === bornerRayon(zone.radius);
+    b.classList.toggle('on', actif);
+    b.setAttribute('aria-checked', actif ? 'true' : 'false');
+  });
+  const charger = $('#man-load');
+  if (charger) charger.classList.toggle('man-btn-primary', !resume.couvert);
+  return resume;
+}
+
+/* Changer le périmètre ne redemande pas de données tant que la nouvelle zone
+   tient dans celles déjà chargées : la planche se recompose tout de suite.
+   Au-delà, la planche **reste à l'emprise couverte** — on ne dessine pas un
+   cadre vide en prétendant qu'il est documenté — et le message le dit. */
+function appliquerPerimetre({ rayon = null } = {}) {
+  if (rayon !== null) $('#man-radius').value = String(bornerRayon(rayon));
+  const zone = zoneCourante();
+  const resume = resumePerimetre(zone);
+  const dessinable = etat.ctx?.sansDonnees
+    ? resume.rayon
+    : rayonDessinable(resume.rayon, etat.rCharge);
+  if (etat.ctx) {
+    etat.ctx.curR = dessinable;
+    etat.ctx.shape = resume.forme;
+    etat.maquette = null; etat.maquettePour = null;
+    afficher();
+  }
+  majZone();
+  if (!etat.ctx) {
+    statut(`Zone d’étude : ${resume.libelle} — chargez le site pour la dessiner.`);
+  } else if (!resume.couvre) {
+    statut(`Zone d’étude : ${resume.libelle} · cadrage partiel — la planche ne montre que `
+      + `${Math.round(resume.montreLargeur)} × ${Math.round(resume.montreHauteur)} m `
+      + 'à cette échelle : agrandissez le format (A2, A1, A0) ou réduisez la zone.');
+  } else if (!resume.couvert) {
+    statut(`Zone demandée : ${resume.libelle} · planche maintenue à ${Math.round(dessinable)} m de rayon `
+      + '(données chargées) · « Récupérer ce site » élargira l’emprise.');
+  }
+}
+
+/* Emprise sans données : le cadre, l'échelle, le cartouche, la parcelle, la
+   maquette importée et tous les exports fonctionnent ; seul le fond est vide.
+   C'est ce qui rend une zone d'étude possible quand le service refuse ou que
+   le réseau est absent. */
+function empriseSeule({ motif = '' } = {}) {
+  const lat = Number($('#man-lat').value), lon = Number($('#man-lon').value);
+  if (!Number.isFinite(lat) || !Number.isFinite(lon)) { etatSite('Coordonnées invalides.'); return; }
+  const rayon = bornerRayon($('#man-radius').value);
+  const shape = formeEmprise({ shape: $('#man-shape').value });
+  const nom = $('#man-place').value || 'Emprise personnalisée';
+  const ctx = contexteDepuis({ lat, lon, radius: rayon, shape, name: nom, elements: [], terrain: null });
+  ctx.sansDonnees = true;
+  etat.rCharge = 0;
+  etat.parcelle = [];
+  etat.axe = null;
+  majParcelle();
+  appliquerContexte(ctx, `Emprise seule · ${nom} · ${Math.round(lat * 1e4) / 1e4}, ${Math.round(lon * 1e4) / 1e4}`
+    + (motif ? ` · ${motif}` : '')
+    + ' · fond vide (aucune donnée OpenStreetMap), cadre, échelle et exports actifs');
+  majAxe();
+  toast('Emprise posée sans données');
+}
+
 /* ─────────────────────────── import ─────────────────────────── */
 
 async function importerFichier() {
@@ -373,6 +515,14 @@ async function importerFichier() {
     etatImport('Lecture du fichier impossible.'); return;
   }
   etatImport(`Lecture de ${fichier.name}…`);
+
+  /* 0. maquette du projet : c'est un maillage, pas un projet — on la reconnaît
+     à son extension avant d'essayer d'y lire du JSON. */
+  if (/\.(obj|glb)$/i.test(fichier.name)) { await importerMaquette(fichier); return; }
+  if (/\.gltf$/i.test(fichier.name)) {
+    etatImport('glTF texte (.gltf) non pris en charge : exportez en .glb depuis votre modeleur.');
+    return;
+  }
 
   /* 1. projet Mise au net */
   const projet = lireProjet(texte);
@@ -436,6 +586,142 @@ async function importerFichier() {
   toast('Import terminé');
 }
 
+/* ─────────────────── maquette du projet (OBJ, GLB) ─────────────────── */
+
+const CHAMPS_MQ = ['#man-mq-unite', '#man-mq-hauteur', '#man-mq-alt',
+  '#man-mq-rot', '#man-mq-dx', '#man-mq-dy', '#man-mq-cx', '#man-mq-cy'];
+
+const nombreDuChamp = (selecteur, defaut = 0) => {
+  const v = Number($(selecteur)?.value);
+  return Number.isFinite(v) ? v : defaut;
+};
+
+function reglagesMaquette() {
+  return {
+    unite: nombreDuChamp('#man-mq-unite', 1) || 1,
+    hauteurCible: nombreDuChamp('#man-mq-hauteur', 0),
+    altitude: nombreDuChamp('#man-mq-alt', 0),
+    rotation: nombreDuChamp('#man-mq-rot', 0),
+    decalage: [nombreDuChamp('#man-mq-dx', 0), nombreDuChamp('#man-mq-dy', 0)],
+    centre: [nombreDuChamp('#man-mq-cx', 0), nombreDuChamp('#man-mq-cy', 0)]
+  };
+}
+
+function remplirChampsMaquette(m) {
+  if (!m) return;
+  const poser = (selecteur, valeur) => { const el = $(selecteur); if (el) el.value = String(valeur); };
+  poser('#man-mq-unite', Number(m.unite) || 1);
+  poser('#man-mq-hauteur', Number(m.hauteurCible) || 0);
+  poser('#man-mq-alt', Number(m.altitude) || 0);
+  poser('#man-mq-rot', Number(m.rotation) || 0);
+  poser('#man-mq-dx', Number(m.decalage?.[0]) || 0);
+  poser('#man-mq-dy', Number(m.decalage?.[1]) || 0);
+  poser('#man-mq-cx', Number(m.centre?.[0]) || 0);
+  poser('#man-mq-cy', Number(m.centre?.[1]) || 0);
+}
+
+/* Empreinte d'un fichier : nom, nombre de triangles, dimensions mesurées. Elle
+   sert à reconnaître « la même maquette » au réimport, donc à réappliquer les
+   réglages enregistrés dans le projet — sans stocker le maillage dans le JSON. */
+function empreinteDe(nom, triangles) {
+  const m = mesurerMaquette(triangles);
+  if (!m) return nom;
+  return [nom, triangles.length, m.largeur.toFixed(1), m.profondeur.toFixed(1), m.hauteur.toFixed(1)].join('|');
+}
+
+async function importerMaquette(fichier) {
+  let lu;
+  try {
+    lu = /\.glb$/i.test(fichier.name)
+      ? trianglesGLB(await fichier.arrayBuffer(), { fileName: fichier.name })
+      : trianglesOBJ(await fichier.text(), { fileName: fichier.name });
+  } catch (error) {
+    etatImport(`Maquette illisible : ${error.message}`);
+    return;
+  }
+  if (!lu || !lu.triangles?.length) {
+    etatImport('Maquette sans triangle exploitable : maillage vide, ou faces seulement (OBJ de points).');
+    return;
+  }
+  etat.importeeBrute = lu.triangles;
+  etat.importeeNom = fichier.name;
+  const empreinte = empreinteDe(fichier.name, lu.triangles);
+  etat.importeeEmpreinte = empreinte;
+  const memo = etat.projetMaquette && etat.projetMaquette.empreinte === empreinte
+    ? etat.projetMaquette : null;
+  $('#man-maquette-outils').hidden = false;
+  const boite = $('#man-maquette');
+  if (boite) boite.open = true;
+  if (memo) {
+    remplirChampsMaquette(memo);
+  } else {
+    remplirChampsMaquette({
+      unite: 1, hauteurCible: 0,
+      altitude: etat.ctx ? Math.round(altitudeCentre(etat.ctx) ?? 0) : 0,
+      rotation: 0, decalage: [0, 0], centre: [0, 0]
+    });
+  }
+  appliquerMaquette(memo
+    ? `Maquette « ${fichier.name} » reconnue : les réglages du projet sont réappliqués.`
+    : `Maquette « ${fichier.name} » lue : ${lu.triangles.length.toLocaleString('fr-FR')} triangles.`);
+}
+
+/* Le recalage est la seule opération qui pose la maquette dans le site : il ne
+   devine rien, il applique ce qui est écrit dans les champs. */
+function appliquerMaquette(prefixe = '') {
+  if (!etat.importeeBrute?.length) return;
+  const r = reglagesMaquette();
+  let recal;
+  try {
+    recal = recalerMaquette(etat.importeeBrute, {
+      centre: r.centre, altitude: r.altitude, echelle: r.unite,
+      rotationDeg: r.rotation, decalage: r.decalage, hauteurCible: r.hauteurCible
+    });
+  } catch (error) {
+    etatImport(`Recalage impossible : ${error.message}`);
+    return;
+  }
+  if (!recal.stats) { etatImport('Recalage impossible : maquette sans dimension mesurable.'); return; }
+  etat.importee = recal.triangles;
+  etat.maquetteInfo = {
+    nom: etat.importeeNom || 'maquette',
+    empreinte: etat.importeeEmpreinte,
+    triangles: recal.triangles.length,
+    unite: r.unite,
+    hauteurCible: r.hauteurCible,
+    altitude: r.altitude,
+    rotation: r.rotation,
+    decalage: r.decalage,
+    centre: r.centre,
+    echelle: recal.echelle
+  };
+  etat.maquette = null;                       // la maquette 3D doit être refaite
+  const avert = avertissementEchelle(recal.stats, {
+    empriseM: etat.ctx ? 2 * etat.ctx.curR : 1200
+  });
+  const mesure = `étalée sur ${Math.round(recal.stats.largeur)} × ${Math.round(recal.stats.profondeur)} m, `
+    + `${Math.round(recal.stats.hauteur)} m de haut`;
+  etatMaquette([mesure, descriptionMaquette(etat.maquetteInfo), avert || '']
+    .filter(Boolean).join(' · ')
+    + (etat.ctx ? '' : ' · chargez le site (étape 1) pour la voir sur la planche'));
+  etatImport(prefixe || `Maquette « ${etat.maquetteInfo.nom} » recalée.`);
+  if (etat.ctx) afficher();
+}
+
+function retirerMaquette() {
+  etat.importeeBrute = null;
+  etat.importeeNom = '';
+  etat.importeeEmpreinte = '';
+  etat.importee = [];
+  etat.maquetteInfo = null;
+  etat.maquette = null;
+  const outils = $('#man-maquette-outils');
+  if (outils) outils.hidden = true;
+  etatMaquette('');
+  etatImport('Maquette retirée : la planche ne contient plus que les données du site.');
+  if (etat.ctx) afficher();
+}
+
 /* ─────────────────────────── options et rendu ─────────────────────────── */
 
 function options() {
@@ -447,7 +733,17 @@ function options() {
     orientation: $('#man-ori').value,
     scale: scale === 'auto' ? 'auto' : Number(scale),
     couches: etat.couches,
+    arbres: etat.couches.arbres !== false,
     equipements: etat.couches.equipements,
+    equidistance: Number($('#man-equi')?.value) || 0,
+    rotation: rotationPlan({ rotation: $('#man-rotation')?.value }),
+    ombres: etat.couches.ombres !== false,
+    soleil: {
+      date: $('#man-soleil-date')?.value || '',
+      heure: Number($('#man-soleil-heure')?.value) || 0,
+      azimut: $('#man-soleil-az')?.value === '' ? null : $('#man-soleil-az')?.value,
+      hauteur: $('#man-soleil-h')?.value === '' ? null : $('#man-soleil-h')?.value
+    },
     etiquettesCourbes: etat.etiquettes,
     parcelle: etat.parcelle,
     axe: etat.montrerAxe ? etat.axe : null,
@@ -455,6 +751,8 @@ function options() {
     elevation: Number($('#man-elevation').value) || 35,
     exageration: Number($('#man-exag').value) || 3,
     hauteurBati: Number($('#man-hdef').value) || undefined,
+    importee: etat.importee,
+    maquette: etat.maquetteInfo,
     titre: titreCourant(),
     lieu: $('#man-place').value,
     auteur: $('#man-author').value,
@@ -477,6 +775,24 @@ function appliquerOptions(o) {
   if (o.papier) $('#man-paper').value = o.papier;
   if (o.orientation) $('#man-ori').value = o.orientation;
   if (o.echelle !== undefined) $('#man-scale').value = String(o.echelle);
+  if (o.equidistance !== undefined) $('#man-equi').value = String(o.equidistance);
+  if (o.rotation !== undefined) $('#man-rotation').value = String(rotationPlan(o));
+  if (o.maquette) {
+    etat.projetMaquette = o.maquette;
+    remplirChampsMaquette(o.maquette);
+    const outils = $('#man-maquette-outils');
+    if (outils) outils.hidden = false;
+    /* Le maillage n'est pas dans le projet : on ne fait que reprendre la
+       décision, et on le dit. */
+    etatMaquette(`Réglages repris du projet : ${descriptionMaquette(o.maquette)}. `
+      + 'Réimportez le fichier d’origine (même nom, mêmes dimensions) pour la voir sur la planche.');
+  }
+  if (o.soleil) {
+    if (o.soleil.date) $('#man-soleil-date').value = o.soleil.date;
+    if (Number.isFinite(Number(o.soleil.heure))) $('#man-soleil-heure').value = Number(o.soleil.heure);
+    $('#man-soleil-az').value = o.soleil.azimut === null || o.soleil.azimut === undefined ? '' : o.soleil.azimut;
+    $('#man-soleil-h').value = o.soleil.hauteur === null || o.soleil.hauteur === undefined ? '' : o.soleil.hauteur;
+  }
   if (o.titre) $('#man-title').value = o.titre;
   if (o.lieu) $('#man-place').value = o.lieu;
   if (o.auteur) $('#man-author').value = o.auteur;
@@ -503,7 +819,33 @@ function afficher() {
   lierClics();
   statut(resume(r));
   majStats(r.stats);
+  majArbres(r.stats);
+  majSoleil();
   majCursor();
+}
+
+/* Ce que le soleil retenu donne — calculé, ou imposé si l'utilisateur a
+   rempli les deux champs : on ne mélange pas un azimut imposé et une hauteur
+   calculée sans le dire. */
+function majSoleil() {
+  const t = $('#man-soleil-state');
+  if (!t || !etat.ctx) return;
+  const soleil = soleilDeSite(etat.ctx, options());
+  t.textContent = legendeSoleil(soleil)
+    + (soleil.source === 'forcé'
+      ? ' · position imposée : elle ne correspond plus à la date et à l’heure saisies.'
+      : ' · calculée pour ce site (latitude, date, heure solaire).');
+}
+
+/* Ce que la couche « arbres » contient réellement — souvent rien, et le dire
+   vaut mieux que laisser croire à une couche vide par oubli. */
+function majArbres(stats) {
+  const t = $('#man-trees');
+  if (!t) return;
+  const n = Number(stats?.arbres) || 0;
+  t.textContent = n
+    ? `${n.toLocaleString('fr-FR')} sur l’emprise`
+    : 'aucun arbre tagué ici (OpenStreetMap)';
 }
 
 function resume(r) {
@@ -516,11 +858,21 @@ function resume(r) {
     return `Axonométrie · 1 : ${r.scale}${r.auto ? ' (auto)' : ''} · `
       + `${r.maquette.batiments} volumes · ${r.maquette.estimees} hauteurs estimées`;
   }
+  const [ew, eh] = r.empriseEtudiee || [emprise, emprise];
+  const forme = r.forme === 'rect' ? `rectangle ${Math.round(ew)} × ${Math.round(eh)} m`
+    : r.forme === 'square' ? `carré ${emprise} m` : `emprise ${emprise} m`;
+  const rotation = rotationPlan({ rotation: $('#man-rotation')?.value });
+  const soleil = etat.ctx && etat.couches.ombres !== false ? soleilDeSite(etat.ctx, options()) : null;
+  const extras = [
+    rotation ? `rotation ${rotation}°` : '',
+    soleil ? `ombres azimut ${soleil.azimut}° / hauteur ${soleil.hauteur}°` : ''
+  ].filter(Boolean).join(' · ');
   return `1 : ${r.scale}${r.auto ? ' (auto)' : ''} · `
     + (r.couvre
-      ? `toute l’emprise (${emprise} m) tient dans la planche`
+      ? `${forme} : toute l’emprise tient dans la planche`
       : `cadrage partiel : ${Math.round(r.emprise[0])} × ${Math.round(r.emprise[1])} m dessinés `
-        + `sur une emprise de ${emprise} m`);
+        + `sur ${forme}`)
+    + (extras ? ` · ${extras}` : '');
 }
 
 function majStats(s) {
@@ -532,10 +884,16 @@ function majStats(s) {
     lignes.push(['bâtiments traversés', s.coupe.bati]);
   } else {
     lignes.push(['bâtiments', s.batiments.toLocaleString('fr-FR')]);
+    lignes.push(['arbres', s.arbres === undefined ? '—' : s.arbres.toLocaleString('fr-FR')]);
     lignes.push(['emprise bâtie', `${(s.empriseBatie / 10000).toLocaleString('fr-FR', { maximumFractionDigits: 1 })} ha`]);
     lignes.push(['voirie', `${(s.voirie / 1000).toLocaleString('fr-FR', { maximumFractionDigits: 1 })} km`]);
     lignes.push(['altitudes', s.altitudes.min === null ? '—' : `${Math.round(s.altitudes.min)} – ${Math.round(s.altitudes.max)} m`]);
     lignes.push(['hauteurs taguées', `${s.hauteurs}/${s.batiments}`]);
+    if (etat.ctx) {
+      const z = altitudeCentre(etat.ctx);
+      lignes.push(['centre', `${etat.ctx.sLat.toFixed(5)} N · ${etat.ctx.sLng.toFixed(5)} E`]);
+      lignes.push(['altitude au centre', z === null ? '—' : `${Math.round(z)} m`]);
+    }
     if (s.estimees !== undefined) lignes.push(['hauteurs estimées', `${s.estimees}/${s.batiments}`]);
     lignes.push(['parcelle', s.parcelle === null ? '—' : `${Math.round(s.parcelle).toLocaleString('fr-FR')} m²`]);
   }
@@ -615,7 +973,10 @@ function pointLocalDepuisClic(svg, evenement) {
     ? etat.parcelle.reduce((s, q) => s + q[0], 0) / etat.parcelle.length : 0;
   const vy = etat.parcelle.length
     ? etat.parcelle.reduce((s, q) => s + q[1], 0) / etat.parcelle.length : 0;
-  return [vx + (p.x - cx) / k, vy - (p.y - cy) / k];
+  /* la même inverse que le composeur, rotation du plan comprise */
+  return pointPapierVersLocal(p, {
+    k, cx, cy, vx, vy, rotation: rotationPlan({ rotation: $('#man-rotation')?.value })
+  });
 }
 
 let axeEnCours = [];
@@ -624,6 +985,7 @@ function lierClics() {
   const svg = $('#man-sheet svg');
   if (!svg) return;
   majCursor();
+  lierOrbite(svg);
   svg.addEventListener('click', evenement => {
     if (!etat.dessinParcelle && !etat.dessinAxe) return;
     const point = pointLocalDepuisClic(svg, evenement);
@@ -647,6 +1009,79 @@ function lierClics() {
       statut('Premier point posé — cliquez le second point de l’axe.');
     }
   });
+}
+
+/* ─────────────────────────── orbite de la maquette ─────────────────────────── */
+
+/* Glisser dans l'axonométrie tourne la maquette : l'horizontale change
+   l'azimut, la verticale la hauteur de vue — comme « Open 3D preview » chez
+   Mapsta. Pendant le geste, on ne recompose pas la planche (1 000 volumes
+   extrudés coûtent ~1,5 s) : le dessin pivote à l'écran, puis la planche est
+   recalculée au relâchement. */
+function majQuadrants() {
+  const az = Number($('#man-azimut').value);
+  $$('#man-quadrants .man-chip').forEach(b => {
+    const on = Math.abs(Number(b.dataset.azimut) - az) < 1;
+    b.classList.toggle('on', on);
+    b.setAttribute('aria-pressed', on ? 'true' : 'false');
+  });
+}
+
+function lierOrbite(svg) {
+  if (!svg || etat.vue !== 'axo' || etat.dessinParcelle || etat.dessinAxe) return;
+  const groupe = svg.querySelector('#man-axon');
+  let depart = null;
+  const [pw, ph] = formatPapier($('#man-paper').value, $('#man-ori').value);
+  const cx = pw / 2, cy = ph / 2;
+  const borner = (v, min, max) => Math.max(min, Math.min(max, v));
+
+  svg.addEventListener('pointerdown', evenement => {
+    if (evenement.button !== 0) return;
+    depart = {
+      x: evenement.clientX, y: evenement.clientY,
+      az: Number($('#man-azimut').value) || 45,
+      el: Number($('#man-elevation').value) || 35
+    };
+    try { svg.setPointerCapture(evenement.pointerId); } catch { /* pointeur déjà capturé */ }
+    svg.style.cursor = 'grabbing';
+  });
+
+  svg.addEventListener('pointermove', evenement => {
+    if (!depart) return;
+    const dx = evenement.clientX - depart.x;
+    const dy = evenement.clientY - depart.y;
+    if (groupe) groupe.setAttribute('transform', `rotate(${(dx * 0.25).toFixed(2)} ${n1Mm(cx)} ${n1Mm(cy)})`);
+    evenement.preventDefault?.();
+  });
+
+  const relacher = evenement => {
+    if (!depart) return;
+    const dx = evenement.clientX - depart.x;
+    const dy = evenement.clientY - depart.y;
+    const az = Math.round(((depart.az - dx * 0.4) % 360 + 360) % 360);
+    const el = Math.round(borner(depart.el + dy * 0.2, 5, 85));
+    depart = null;
+    if (groupe) groupe.removeAttribute('transform');
+    svg.style.cursor = 'grab';
+    if (Math.abs(dx) < 2 && Math.abs(dy) < 2) return;
+    $('#man-azimut').value = az;
+    $('#man-elevation').value = el;
+    majQuadrants();
+    afficher();
+    statut(`Maquette tournée depuis ${quadrantDe(az)} · azimut ${az}°, hauteur ${el}°.`);
+  };
+  svg.addEventListener('pointerup', relacher);
+  svg.addEventListener('pointercancel', () => { depart = null; if (groupe) groupe.removeAttribute('transform'); });
+  if (!svg.style.cursor) svg.style.cursor = 'grab';
+}
+
+const n1Mm = v => Math.round(v * 10) / 10;
+
+/* Quadrant le plus proche d'un azimut — pour nommer ce qu'on vient de faire. */
+function quadrantDe(azimut) {
+  const table = [[45, 'nord-est'], [135, 'nord-ouest'], [225, 'sud-ouest'], [315, 'sud-est']];
+  const ecart = (a, b) => Math.min(Math.abs(a - b), 360 - Math.abs(a - b));
+  return table.reduce((m, [a, nom]) => (ecart(azimut, a) < m[0] ? [ecart(azimut, a), nom] : m), [Infinity, 'nord'])[1];
 }
 
 /* ─────────────────────────── comparaison ─────────────────────────── */
@@ -677,7 +1112,7 @@ function comparer() {
 
 /* ─────────────────────────── exports ─────────────────────────── */
 
-const IDS_EXPORTS = ['#man-dxf', '#man-dxf-coupe', '#man-svg', '#man-png', '#man-print',
+const IDS_EXPORTS = ['#man-dxf', '#man-dxf-coupe', '#man-svg', '#man-pdf', '#man-png', '#man-print',
   '#man-obj', '#man-stl', '#man-ifc', '#man-geojson', '#man-projet'];
 
 function activerExports(actif) {
@@ -688,11 +1123,20 @@ function activerExports(actif) {
    le site ne change pas. */
 function maquette() {
   if (!etat.ctx) return null;
+  const o = options();
   const signature = `${etat.ctx.sLat}|${etat.ctx.sLng}|${etat.ctx.curR}|${etat.ctx.shape}|`
-    + `${etat.ctx.D.build?.length}|${$('#man-hdef').value}`;
+    + `${etat.ctx.D.build?.length}|${$('#man-hdef').value}|`
+    + `${JSON.stringify(o.soleil)}|${o.ombres}|${o.arbres}`
+    + `|${etat.importee.length}|${etat.maquetteInfo?.rotation || 0}|${etat.maquetteInfo?.altitude || 0}`;
   if (etat.maquette && etat.maquettePour === signature) return etat.maquette;
-  const sc = scene(etat.ctx, { couches: etat.couches });
-  etat.maquette = modeleDeScene(sc, etat.ctx, { hauteurBati: Number($('#man-hdef').value) || undefined });
+  const sc = scene(etat.ctx, o);
+  etat.maquette = modeleDeScene(sc, etat.ctx, {
+    hauteurBati: Number($('#man-hdef').value) || undefined,
+    arbres: etat.couches.arbres !== false,
+    ombres: o.ombres,
+    importee: o.importee,
+    soleil: o.ombres ? soleilDeSite(etat.ctx, o) : null
+  });
   etat.maquettePour = signature;
   return etat.maquette;
 }
@@ -702,10 +1146,14 @@ function exporterDXF() {
   try {
     const r = dxfMiseAuNet(etat.ctx, {
       couches: etat.couches, parcelle: etat.parcelle, boundary: [],
+      demiEmprise: demiEmprise(etat.ctx, options()),
+      equidistance: Number($('#man-equi')?.value) || 0,
+      importee: etat.importee,
       titre: `UrbaTrame - Mise au net - ${$('#man-place').value || ''}`
     });
     telecharger(r.dxf, nomFichier(etat.style, 'dxf'), 'application/dxf');
-    etatExport(`DXF écrit · ${r.entites} entités · calques ${r.calques.join(', ')}`);
+    etatExport(`DXF écrit · ${r.entites.toLocaleString('fr-FR')} entités · calques ${r.calques.join(', ')}`
+      + (r.maquette ? ` · maquette importée : ${r.maquette.toLocaleString('fr-FR')} triangles sur le calque MAQUETTE` : ''));
   } catch (error) {
     etatExport(`DXF impossible : ${error.message}`);
   }
@@ -733,6 +1181,26 @@ function exporterSVG() {
   etatExport('SVG écrit — vectoriel, à l’échelle, prêt pour l’impression grand format.');
 }
 
+/* PDF vectoriel à l'échelle : le SVG de la planche est déjà en millimètres,
+   `pdf.mjs` le réécrit en opérateurs PDF au format exact. Ce n'est pas
+   « Imprimer / PDF », qui dépend du pilote et de la fenêtre du navigateur. */
+function exporterPDF() {
+  if (!etat.dernier) return;
+  try {
+    const r = plancheVersPdf(etat.dernier.svg, {
+      titre: titreCourant(),
+      auteur: [$('#man-author').value, $('#man-group').value].filter(Boolean).join(' · ')
+    });
+    telecharger(r.pdf, nomFichier(`${etat.vue}-${etat.style}`, 'pdf'), 'application/pdf');
+    etatExport(`PDF écrit · 1 page ${r.largeurMm} × ${r.hauteurMm} mm (${$('#man-paper').value}) `
+      + `· ${r.chemins.toLocaleString('fr-FR')} tracés vectoriels · ${r.textes} textes `
+      + `· ${(r.octets / 1024).toFixed(0)} ko`
+      + (r.ignores.length ? ` · éléments ignorés : ${r.ignores.join(', ')}` : ''));
+  } catch (error) {
+    etatExport(`PDF impossible : ${error.message}`);
+  }
+}
+
 async function exporterPNG() {
   if (!etat.dernier) return;
   try {
@@ -748,10 +1216,10 @@ function exporterOBJ() {
   const m = maquette();
   if (!m) return;
   try {
-    const r = objMiseAuNet(etat.ctx, m);
+    const r = objMiseAuNet(etat.ctx, m, { arbres: etat.couches.arbres !== false });
     telecharger(r.obj, nomFichier('maquette', 'obj'), 'text/plain');
     etatExport(`OBJ écrit · ${r.sommets.toLocaleString('fr-FR')} sommets · ${r.faces.toLocaleString('fr-FR')} faces `
-      + `· ${m.stats.batiments} constructions · altitudes absolues`);
+      + `· ${m.stats.batiments} constructions · ${r.arbres} arbre(s) · altitudes absolues`);
   } catch (error) {
     etatExport(`OBJ impossible : ${error.message}`);
   }
@@ -761,7 +1229,7 @@ function exporterSTL() {
   const m = maquette();
   if (!m) return;
   try {
-    const r = stlMiseAuNet(etat.ctx, m);
+    const r = stlMiseAuNet(etat.ctx, m, { arbres: etat.couches.arbres !== false });
     telecharger(r.stl, nomFichier('maquette', 'stl'), 'model/stl');
     etatExport(`STL écrit · ${r.facettes.toLocaleString('fr-FR')} facettes`);
   } catch (error) {
@@ -789,9 +1257,10 @@ function exporterGeoJSON() {
   const m = maquette();
   if (!m) return;
   try {
-    const r = geojsonMiseAuNet(etat.ctx, m, { parcelle: etat.parcelle });
+    const r = geojsonMiseAuNet(etat.ctx, m, { parcelle: etat.parcelle, maquette: etat.maquetteInfo });
     telecharger(r.geojson, nomFichier('sig', 'geojson'), 'application/geo+json');
-    etatExport(`GeoJSON écrit · ${r.objets.toLocaleString('fr-FR')} objets en WGS84 (bâti, parcelle, emprise)`);
+    etatExport(`GeoJSON écrit · ${r.objets.toLocaleString('fr-FR')} objets en WGS84 (bâti, parcelle, emprise`
+      + `${etat.importee.length ? ', maquette importée' : ''})`);
   } catch (error) {
     etatExport(`GeoJSON impossible : ${error.message}`);
   }
@@ -825,6 +1294,11 @@ $('#man-geoloc').addEventListener('click', geolocaliser);
 $('#man-render').addEventListener('click', afficher);
 $('#man-compare').addEventListener('click', comparer);
 $('#man-import').addEventListener('click', importerFichier);
+for (const id of CHAMPS_MQ) {
+  $(id)?.addEventListener('change', () => appliquerMaquette());
+}
+$('#man-mq-apply')?.addEventListener('click', () => appliquerMaquette());
+$('#man-mq-remove')?.addEventListener('click', retirerMaquette);
 
 $('#man-search').addEventListener('input', surRecherche);
 $('#man-search').addEventListener('focus', chargerLieux);
@@ -836,6 +1310,16 @@ $('#man-search').addEventListener('keydown', e => {
 
 $$('#man-views .man-chip').forEach(bouton => {
   bouton.addEventListener('click', () => choisirVue(bouton.dataset.vue));
+});
+
+/* Quatre quadrants isométriques : un clic donne le point de vue, l'azimut
+   libre reste saisissable au clavier. */
+$$('#man-quadrants .man-chip').forEach(bouton => {
+  bouton.addEventListener('click', () => {
+    $('#man-azimut').value = bouton.dataset.azimut;
+    majQuadrants();
+    if (etat.ctx) afficher();
+  });
 });
 
 $('#man-axe-draw').addEventListener('click', () => {
@@ -857,9 +1341,17 @@ $('#man-axe-reset').addEventListener('click', () => {
   majAxe();
   if (etat.vue === 'coupe') afficher();
 });
+for (const id of ['#man-rotation', '#man-soleil-date', '#man-soleil-heure', '#man-soleil-az', '#man-soleil-h']) {
+  $(id).addEventListener('change', () => {
+    etat.maquette = null;
+    majSoleil();
+    if (etat.ctx) afficher();
+  });
+}
 for (const id of ['#man-exag', '#man-hdef', '#man-azimut', '#man-elevation']) {
   $(id).addEventListener('change', () => {
     etat.maquette = null;
+    if (id === '#man-azimut') majQuadrants();
     if (etat.ctx) afficher();
   });
 }
@@ -898,15 +1390,44 @@ $('#man-labels').addEventListener('click', () => {
   $('#man-labels').classList.toggle('on', etat.etiquettes);
   afficher();
 });
-for (const id of ['#man-paper', '#man-ori', '#man-scale']) {
-  $(id).addEventListener('change', afficher);
+for (const id of ['#man-paper', '#man-ori', '#man-scale', '#man-equi']) {
+  $(id).addEventListener('change', () => {
+    etat.maquette = null;
+    /* un A2 paysage ne donne pas le même rectangle qu'un A3 portrait */
+    majZone();
+    if (etat.ctx) afficher();
+  });
 }
+/* Le périmètre est un réglage vivant : le rayon et la forme recomposent la
+   planche sans nouvelle requête tant que la zone tient dans les données déjà
+   chargées (voir `appliquerPerimetre`). */
+$('#man-shape').addEventListener('change', () => appliquerPerimetre());
+$('#man-radius').addEventListener('input', () => majZone());
+$('#man-radius').addEventListener('change', () => appliquerPerimetre());
+for (const id of ['#man-lat', '#man-lon']) {
+  $(id).addEventListener('change', () => {
+    /* Déplacer le centre change les données : on le signale, on ne fabrique
+       pas un fond qui n'existe pas. */
+    majZone();
+    if (etat.ctx) {
+      statut('Centre déplacé : « Récupérer ce site » chargera le fond à ce nouvel emplacement.');
+      $('#man-load').classList.add('man-btn-primary');
+    }
+  });
+}
+$$('#man-zones [data-rayon]').forEach(bouton => {
+  bouton.addEventListener('click', () => appliquerPerimetre({ rayon: Number(bouton.dataset.rayon) }));
+});
+$('#man-blank').addEventListener('click', () => empriseSeule({
+  motif: 'emprise posée sans fond, à la demande'
+}));
 for (const id of ['#man-title', '#man-place', '#man-author', '#man-group']) {
   $(id).addEventListener('change', afficher);
 }
 $('#man-dxf').addEventListener('click', exporterDXF);
 $('#man-dxf-coupe').addEventListener('click', exporterDXFCoupe);
 $('#man-svg').addEventListener('click', exporterSVG);
+$('#man-pdf').addEventListener('click', exporterPDF);
 $('#man-png').addEventListener('click', exporterPNG);
 $('#man-obj').addEventListener('click', exporterOBJ);
 $('#man-stl').addEventListener('click', exporterSTL);
@@ -923,6 +1444,8 @@ if (!globalThis.FMEngine?.contours) {
 }
 
 chargerCarte();
+majZone();
 activerExports(false);
 choisirVue('plan', { silencieux: true });
+majQuadrants();
 majAxe();

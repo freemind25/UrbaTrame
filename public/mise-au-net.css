@@ -39,11 +39,26 @@
 
 .man-grid2{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:8px}
 .man-grid3{display:grid;grid-template-columns:1fr 1fr 1fr;gap:6px;margin-top:8px}
+/* une grille ne doit pas ressusciter un bloc masqué : sans cela les outils
+   de l'axonométrie resteraient affichés en vue plan */
+.man-panel [hidden]{display:none!important}
+#man-axo-tools{margin-top:8px}
+#man-quadrants{margin-top:8px}
+#man-quadrants .man-chip{min-width:38px;text-align:center}
+#man-trees{display:block;margin-top:6px;text-transform:none;letter-spacing:0}
 .man-panel label{display:block;font:600 11px var(--sans);color:var(--muted-foreground);
   text-transform:uppercase;letter-spacing:.06em;margin-top:8px}
 .man-panel input,.man-panel select{width:100%;margin-top:4px;padding:7px 8px;border-radius:8px;
   border:1px solid var(--border);background:#fff;color:var(--foreground);font:500 13px var(--sans)}
 .man-row{display:grid;grid-template-columns:1fr auto;gap:6px}
+/* deux boutons de même poids (recaler / retirer) */
+.man-btns2{display:flex;gap:6px;margin-top:8px}
+.man-btns2 .man-btn{flex:1}
+/* état « à surveiller » : zone qui dépasse les données, ou emprise sans fond */
+.man-state-warn{color:#8E3F27;font-weight:600}
+details.man-sub summary{cursor:pointer;font-size:12px;font-weight:600;padding:4px 0;color:var(--ink,#17150F)}
+details.man-sub[open] summary{margin-bottom:4px}
+details.man-sub code{font-size:11px;background:#F1EEE7;padding:0 3px;border-radius:3px}
 
 .man-chips{display:flex;flex-wrap:wrap;gap:5px;margin-top:8px}
 .man-chip{font:600 11.5px var(--sans);padding:6px 10px;border-radius:999px;cursor:pointer;

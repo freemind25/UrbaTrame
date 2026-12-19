@@ -23,12 +23,19 @@ const M_LAT = 111320;
 /* La maquette (`modeleDeScene`) a des altitudes absolues et un type par face ;
    `objDeScene`/`stlDeScene` attendent la forme « scène » d'Altiplan. */
 export function scenePourExport(modele) {
+  /* Les arbres ne passent pas par `faces` : `maillageDeScene` fabrique leurs
+     volumes à partir de `arbres`, sinon chaque couronne serait comptée deux
+     fois. */
   return {
     terrainRef: 0,                                   // nos Z sont déjà absolus
     maille: (modele.faces || []).filter(f => f.type === 'sol').map(f => ({ pts: f.pts })),
-    faces: (modele.faces || []).filter(f => f.type !== 'sol')
-      .map(f => ({ type: f.type === 'toit' ? 'toit' : 'mur', pts3: f.pts })),
-    arbres: []
+    faces: (modele.faces || [])
+      .filter(f => f.type !== 'sol' && f.type !== 'arbre' && f.type !== 'tronc' && f.type !== 'ombre')
+      .map(f => ({
+        type: f.type === 'toit' ? 'toit' : f.type === 'importe' ? 'importe' : 'mur',
+        pts3: f.pts
+      })),
+    arbres: (modele.arbres || []).map(a => ({ x: a.x, y: a.y, z: a.z, h: a.h, r: a.r }))
   };
 }
 
@@ -40,11 +47,12 @@ export function objMiseAuNet(ctx, modele, o = {}) {
   const sc = scenePourExport(modele);
   const obj = objDeScene(sc, {
     sol: o.sol !== false,
+    arbres: o.arbres !== false,
     mention: o.mention || 'donnees © OpenStreetMap (ODbL) · relief Terrarium · hauteurs estimees pour partie'
   });
   const sommets = (obj.match(/^v /gm) || []).length;
   const faces = (obj.match(/^f /gm) || []).length;
-  return { obj, sommets, faces };
+  return { obj, sommets, faces, arbres: o.arbres === false ? 0 : sc.arbres.length };
 }
 
 /**
@@ -53,7 +61,7 @@ export function objMiseAuNet(ctx, modele, o = {}) {
  */
 export function stlMiseAuNet(ctx, modele, o = {}) {
   const sc = scenePourExport(modele);
-  const stl = stlDeScene(sc, { sol: o.sol !== false });
+  const stl = stlDeScene(sc, { sol: o.sol !== false, arbres: o.arbres !== false });
   return { stl, facettes: (stl.match(/facet normal/g) || []).length };
 }
 
@@ -183,13 +191,53 @@ export function ifcMiseAuNet(ctx, modele, o = {}) {
       chaine(guidIfc(`${titre}|batiment|${b.index}`)), '$', chaine(`Construction ${b.index + 1}`),
       '$', chaine(b.etiquette || 'batiment'), placement, definition, '$', '$'));
   }
+  /* Maquette importée : un seul objet tessellé (IfcTriangulatedFaceSet), qui
+     est exactement ce qu'elle est — un maillage, pas un modèle paramétrique.
+     Les triangles sont numérotés à part pour ne pas gonfler le fichier avec
+     des sommets dupliqués. */
+  const trianglesImportes = (modele?.faces || []).filter(f => f.type === 'importe').slice(0, 60000);
+  let maillage = null;
+  if (trianglesImportes.length) {
+    const index = new Map();
+    const sommets = [];
+    const faces = [];
+    for (const face of trianglesImportes) {
+      const tri = face.pts.map(p => {
+        const cle = `${p[0].toFixed(3)}|${p[1].toFixed(3)}|${p[2].toFixed(3)}`;
+        if (!index.has(cle)) {
+          index.set(cle, sommets.length + 1);                       // IFC compte à partir de 1
+          /* `IfcCartesianPointList3D` porte des **triplets de réels**, pas des
+             références à des `IfcCartesianPoint` : la liste est écrite en
+             clair, et c'est ce que le validateur IFC attend. */
+          sommets.push(`(${reel(p[0])},${reel(p[1])},${reel(p[2] - zRef)})`);
+        }
+        return index.get(cle);
+      });
+      faces.push(`(${tri.join(',')})`);
+    }
+    const liste = E('IFCCARTESIANPOINTLIST3D', `(${sommets.join(',')})`);
+    const surface = E('IFCTRIANGULATEDFACESET', liste, '$', '.T.', `(${faces.join(',')})`, '$');
+    const forme = E('IFCSHAPEREPRESENTATION', contexte, chaine('Body'), chaine('Tessellation'), `(${surface})`);
+    const definition = E('IFCPRODUCTDEFINITIONSHAPE', '$', '$', `(${forme})`);
+    const placement = E('IFCLOCALPLACEMENT', poseNiveau, repere);
+    maillage = E('IFCBUILDINGELEMENTPROXY',
+      chaine(guidIfc(`${titre}|maquette-importee`)), '$', chaine('Maquette importée'),
+      '$', chaine('maillage importe'), placement, definition, '$', '$');
+    objets.push(maillage);
+  }
+
   if (objets.length) {
     E('IFCRELCONTAINEDINSPATIALSTRUCTURE',
       chaine(guidIfc(`${titre}|contenu`)), '$', '$', '$', `(${objets.join(',')})`, niveau);
   }
 
   lignes.push('ENDSEC;', 'END-ISO-10303-21;', '');
-  return { ifc: lignes.join('\n'), entites: n, constructions: objets.length };
+  return {
+    ifc: lignes.join('\n'), entites: n,
+    constructions: objets.length,
+    trianglesImportes: trianglesImportes.length,
+    maillage: Boolean(maillage)
+  };
 }
 
 /* ─────────────────────────── GeoJSON ─────────────────────────── */
@@ -226,6 +274,28 @@ export function geojsonMiseAuNet(ctx, modele, o = {}) {
         etiquette: b?.etiquette || ''
       }
     });
+  }
+  /* Maquette importée : ses triangles projetés, en un MultiPolygon. Ce n'est
+     pas une union — c'est le maillage tel quel, et les propriétés le disent. */
+  const importes = (modele?.faces || []).filter(f => f.type === 'importe');
+  if (importes.length) {
+    const triangles = importes
+      .slice(0, 20000)
+      .map(f => f.pts.map(p => geoDe(ctx, p).map(ar5)))
+      .filter(anneau => anneau.length >= 3);
+    if (triangles.length) {
+      features.push({
+        type: 'Feature',
+        geometry: { type: 'MultiPolygon', coordinates: triangles.map(a => [[...a, a[0]]]) },
+        properties: {
+          type: 'maquette_importee',
+          triangles: importes.length,
+          geometrie: 'triangles projetés au sol, non unifiés',
+          echelle: o.maquette ? Number(o.maquette.echelle) || 1 : null,
+          altitude_base_m: o.maquette ? Math.round(Number(o.maquette.altitude) || 0) : null
+        }
+      });
+    }
   }
   const parcelle = (o.parcelle || []).filter(p => Array.isArray(p) && p.length >= 2);
   if (parcelle.length >= 3) {

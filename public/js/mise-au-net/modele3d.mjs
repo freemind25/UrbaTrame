@@ -16,6 +16,7 @@
 
 import { polygonArea } from '../atelier/geometry.mjs';
 import { normale } from '../atelier/exports.mjs';
+import { ombreDeRing, vecteurSoleil } from './soleil.mjs';
 
 export const HAUTEUR_DEFAUT = 9;                 // mètres, une R+2 courante
 export const AZIMUT_DEFAUT = 45;                 // degrés, convention axonométrique
@@ -119,12 +120,69 @@ export function modeleDeScene(sc, ctx, o = {}) {
     });
   });
 
+  /* Maquette du projet importée (OBJ, GLB) : elle n'est ni un bâtiment OSM ni
+     un volume estimé — elle arrive déjà en triangles, posée par l'utilisateur,
+     et reste identifiée comme telle dans les stats et dans les exports. */
+  let importes = 0;
+  for (const triangle of o.importee || []) {
+    if (!Array.isArray(triangle) || triangle.length < 3) continue;
+    const pts = triangle.map(p => [Number(p[0]), Number(p[1]), Number(p[2])]);
+    if (!pts.every(p => p.every(Number.isFinite))) continue;
+    faces.push({ type: 'importe', id: -1, pts });
+    importes++;
+  }
+
+  /* Arbres : un tronc et une couronne conique par sujet, posés sur le
+     terrain. Ils restent des volumes indicatifs — un arbre OSM est un point
+     géolocalisé, pas un relevé dendrométrique. */
+  const arbres = [];
+  if (o.arbres !== false) {
+    (sc?.arbres || []).forEach((t, index) => {
+      const x = Number(t.x), y = Number(t.y);
+      if (!Number.isFinite(x) || !Number.isFinite(y)) return;
+      const h = Math.max(2, Math.min(35, Number(t.h) || 6));
+      const r = Math.max(1, Math.min(8, Number(t.r) || h * 0.22));
+      const z0 = altitudeLocale(grille, x, y, R);
+      const sides = o.detailArbres === 'fin' ? 7 : 5;
+      const trunkH = Math.min(2.2, h * 0.24), trunkR = Math.max(0.18, r * 0.12);
+      const anneau = (rayon, z) => Array.from({ length: sides }, (_, k) => {
+        const a = 2 * Math.PI * k / sides;
+        return [x + Math.cos(a) * rayon, y + Math.sin(a) * rayon, z0 + z];
+      });
+      const base = anneau(trunkR, 0), haut = anneau(trunkR * 0.76, trunkH);
+      const couronne = anneau(r, trunkH * 0.72), pointe = [x, y, z0 + h];
+      for (let k = 0; k < sides; k++) {
+        const n = (k + 1) % sides;
+        faces.push({ type: 'tronc', id: index, pts: [base[k], base[n], haut[n], haut[k]] });
+        faces.push({ type: 'arbre', id: index, pts: [couronne[k], couronne[n], pointe] });
+      }
+      arbres.push({ x, y, z: z0, h, r, espece: t.espece || '' });
+    });
+  }
+
+  /* Ombres portées, posées sur le sol de chaque bâtiment (z0 + 3 cm pour ne
+     pas clignoter avec le maillage du terrain). Une ombre reste une ombre :
+     elle sera écrite en face de type `ombre`, jamais exportée comme volume. */
+  let ombres = 0;
+  if (o.soleil && o.ombres !== false) {
+    for (const b of batiments) {
+      for (const ring of ombreDeRing(b.ring, b.h, o.soleil)) {
+        if (ring.length < 3) continue;
+        faces.push({ type: 'ombre', id: b.index, pts: ring.map(([x, y]) => [x, y, b.z0 + 0.03]) });
+        ombres++;
+      }
+    }
+  }
+
   const altitudes = faces.filter(f => f.type === 'sol').flatMap(f => f.pts.map(p => p[2]));
   return {
-    faces, batiments, terrainRef: ref, R,
+    faces, batiments, arbres, terrainRef: ref, R,
     hauteurReference: hauteurRef,
     stats: {
       batiments: batiments.length,
+      arbres: arbres.length,
+      importes,
+      ombres,
       estimees,
       hauteurReference: hauteurRef,
       hauteurMax: hauteurs.length ? Math.max(...hauteurs) : 0,
@@ -161,9 +219,12 @@ export function vueAxon(modele, o = {}) {
   const v = [-Math.cos(a) * Math.sin(e), -Math.sin(a) * Math.sin(e), Math.cos(e)];
   const w = [Math.cos(a) * Math.cos(e), Math.sin(a) * Math.cos(e), Math.sin(e)];
   const dot = (p, q) => p[0] * q[0] + p[1] * q[1] + p[2] * q[2];
-  /* lumière : au-dessus et à gauche de l'observateur */
-  const L = [-0.42, 0.36, 0.83];
-  const LN = Math.hypot(...L);
+  /* Lumière : le soleil de la planche quand il est fourni (il éclaire alors
+     les façades du bon côté), sinon une lumière de dessin au-dessus et à
+     gauche de l'observateur. */
+  const L = o.soleilVecteur && o.soleilVecteur.every(Number.isFinite)
+    ? o.soleilVecteur : [-0.42, 0.36, 0.83];
+  const LN = Math.hypot(...L) || 1;
 
   const faces = [];
   for (const f of modele?.faces || []) {
@@ -186,9 +247,11 @@ export function vueAxon(modele, o = {}) {
      le bâti. Sans cela, les grands triangles du relief passent devant les
      toits et la maquette paraît vide. */
   const sols = faces.filter(f => f.type === 'sol').sort((p, q) => p.profondeur - q.profondeur);
-  const volumes = faces.filter(f => f.type !== 'sol').sort((p, q) => p.profondeur - q.profondeur);
+  const ombres = faces.filter(f => f.type === 'ombre').sort((p, q) => p.profondeur - q.profondeur);
+  const volumes = faces.filter(f => f.type !== 'sol' && f.type !== 'ombre')
+    .sort((p, q) => p.profondeur - q.profondeur);
   faces.length = 0;
-  faces.push(...sols, ...volumes);
+  faces.push(...sols, ...ombres, ...volumes);
 
   const xs = faces.flatMap(f => f.pts.map(p => p[0]));
   const ys = faces.flatMap(f => f.pts.map(p => p[1]));
