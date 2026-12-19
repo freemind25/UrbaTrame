@@ -1,23 +1,42 @@
 /* Mise au net · page
    ─────────────────────────────────────────────────────────────────────────
-   Relie les réglages de la page au composeur (`planche.mjs`) et aux exports.
+   Relie les réglages au composeur (`planche.mjs`), à la maquette
+   (`modele3d.mjs`) et aux exports (`export-dxf.mjs`, `export-cao.mjs`).
 
-   Données : l'exemple embarqué d'El Khroub (`/data/atelier-elkhroub.json`,
-   hors ligne) ou la route déjà utilisée par Altiplan (`POST /api/atelier/extract`).
-   Aucune donnée n'est envoyée : la recherche de site et le rendu se font avec
-   ce qu'Altiplan a déjà récupéré. */
+   Données : le répertoire des localités et la carte d'Algérie sont des
+   fichiers locaux (`/data/…`), l'exemple d'El Khroub aussi. Rien n'oblige à
+   passer par le réseau pour choisir un lieu, composer ou exporter ; seule la
+   récupération d'un site réel interroge `/api/atelier/extract`.
+
+   Reprise de fichier : GeoJSON (parcelle ou centre), projet Mise au net,
+   extrait Altiplan. */
 
 import { normaliser } from '../atelier/osm-data.mjs';
-import { renderPlanche, STYLES, MARGIN, formatPapier } from './planche.mjs';
+import { renderPlanche, scene, axeParDefaut, STYLES, MARGIN, formatPapier } from './planche.mjs';
+import { modeleDeScene } from './modele3d.mjs';
 import { dxfMiseAuNet } from './export-dxf.mjs';
+import {
+  objMiseAuNet, stlMiseAuNet, ifcMiseAuNet, geojsonMiseAuNet, dxfCoupeMiseAuNet
+} from './export-cao.mjs';
+import {
+  chercherLieux, plusProche, projeterSurCarte, inverserSurCarte,
+  lireGeoJSON, lireProjet, ecrireProjet, lireExtrait
+} from './site.mjs';
 
 const $ = selector => document.querySelector(selector);
 const $$ = selector => [...document.querySelectorAll(selector)];
 
 const SAMPLE_URL = '/data/atelier-elkhroub.json';
+const LIEUX_URL = '/data/communes-dz.json';
+const CARTE_URL = '/data/carte-algerie.json';
 
-/* Réponses d'erreur connues de /api/atelier/extract, dites en clair. */
+/* Réponses d'erreur connues de /api/atelier/extract, dites en clair. Un
+   déploiement où la session étudiante est active refuse sans cookie (401) ;
+   quand la base, la clé ou le mail manquent, c'est un 503. */
 const MESSAGES_API = {
+  STUDENT_AUTH_REQUIRED:
+    'connexion étudiante requise sur ce déploiement — connectez-vous depuis l’accueil, '
+    + 'ou continuez avec l’exemple local',
   STUDENT_AUTH_UNAVAILABLE:
     'la session étudiante n’est pas disponible sur ce déploiement — ouvrez la Mise au net '
     + 'depuis l’Atelier topo une fois connecté, ou continuez avec l’exemple local',
@@ -26,17 +45,24 @@ const MESSAGES_API = {
   TOO_MANY_REQUESTS: 'trop de demandes en peu de temps — réessayez dans un instant',
   RATE_LIMITED: 'trop de demandes en peu de temps — réessayez dans un instant'
 };
-const SAMPLE = { lat: 36.2642, lon: 6.6969, radius: 600, shape: 'circle', name: 'El Khroub, Constantine' };
 
 const etat = {
-  ctx: null,               // contexte Altiplan {sLat, sLng, curR, siteName, shape, D, terrain}
+  ctx: null,
+  vue: 'plan',
   style: 'site',
   couches: { bati: true, voirie: true, eau: true, vegetation: true, courbes: true, equipements: false },
   etiquettes: false,
   parcelle: [],
-  dessin: false,
+  axe: null,
+  montrerAxe: true,
+  dessinParcelle: false,
+  dessinAxe: false,
   dernier: null,
-  charger: false
+  charger: false,
+  lieux: null,
+  carte: null,
+  maquette: null,
+  maquettePour: null
 };
 
 /* ─────────────────────────── utilitaires ─────────────────────────── */
@@ -52,6 +78,7 @@ function toast(message) {
 const statut = message => { $('#man-status').textContent = message; };
 const etatSite = message => { $('#man-site-state').textContent = message; };
 const etatExport = message => { $('#man-export-state').textContent = message; };
+const etatImport = message => { $('#man-import-state').textContent = message; };
 
 function telecharger(contenu, nom, type) {
   const url = URL.createObjectURL(new Blob([contenu], { type: `${type};charset=utf-8` }));
@@ -61,12 +88,10 @@ function telecharger(contenu, nom, type) {
   setTimeout(() => URL.revokeObjectURL(url), 4000);
 }
 
-/* SVG → PNG par le navigateur (même méthode que le panneau d'exports d'Altiplan).
-   Le facteur est calculé pour viser 300 dpi sur la largeur réelle de la planche :
-   une planche A3 fait 420 mm, soit 16,5 pouces. */
+/* SVG → PNG par le navigateur. Le facteur vise 300 dpi sur la largeur réelle
+   de la planche : une planche A3 fait 420 mm, soit 16,5 pouces. */
 function versPNG(svg, nom, dpi = 300) {
   const largeurMm = Number((svg.match(/width="([\d.]+)mm"/) || [])[1]) || 420;
-  const facteur = Math.max(1, Math.round((largeurMm / 25.4) * dpi)) / 1000;
   return new Promise((ok, ko) => {
     const img = new Image();
     img.onload = () => {
@@ -111,25 +136,44 @@ function contexteDepuis({ lat, lon, radius, shape, name, elements, terrain }) {
   };
 }
 
+function majChampsSite({ lat, lon, radius, shape, name }) {
+  if (Number.isFinite(lat)) $('#man-lat').value = lat;
+  if (Number.isFinite(lon)) $('#man-lon').value = lon;
+  if (Number.isFinite(radius)) $('#man-radius').value = radius;
+  if (shape) $('#man-shape').value = shape;
+  if (name) { $('#man-place').value = name; }
+  marquerCarte(Number($('#man-lat').value), Number($('#man-lon').value));
+}
+
+function appliquerContexte(ctx, message) {
+  etat.ctx = ctx;
+  etat.maquette = null; etat.maquettePour = null;
+  if (!etat.axe) etat.axe = axeParDefaut(ctx, etat.parcelle);
+  etatSite(message);
+  activerExports(true);
+  afficher();
+}
+
 async function chargerExemple() {
   try {
     etatSite('Chargement de l’exemple local…');
     const r = await fetch(SAMPLE_URL, { cache: 'force-cache' });
     if (!r.ok) throw new Error(`HTTP ${r.status}`);
     const demo = await r.json();
-    etat.ctx = contexteDepuis({
+    majChampsSite({
+      lat: demo.site.lat, lon: demo.site.lon, radius: demo.site.R,
+      shape: 'circle', name: (demo.site.name || '').split('(')[0].trim()
+    });
+    etat.parcelle = [];
+    etat.axe = null;
+    majParcelle();
+    const ctx = contexteDepuis({
       lat: demo.site.lat, lon: demo.site.lon, radius: demo.site.R,
       shape: 'circle', name: demo.site.name, elements: demo.elements, terrain: demo.terrain
     });
-    $('#man-lat').value = demo.site.lat; $('#man-lon').value = demo.site.lon;
-    $('#man-radius').value = demo.site.R;
-    $('#man-place').value = (demo.site.name || '').split('(')[0].trim();
-    etat.parcelle = [];
-    majParcelle();
-    const n = etat.ctx.D.raw?.length || 0;
-    etatSite(`Exemple local · ${n.toLocaleString('fr-FR')} objets OpenStreetMap · aucun réseau sollicité`);
-    activerExports(true);
-    afficher();
+    const n = ctx.D.raw?.length || 0;
+    appliquerContexte(ctx, `Exemple local · ${n.toLocaleString('fr-FR')} objets OpenStreetMap · aucun réseau sollicité`);
+    majAxe();
     toast('Exemple chargé');
   } catch (error) {
     etatSite(`Exemple indisponible : ${error.message}`);
@@ -149,25 +193,24 @@ async function chargerSite() {
     const r = await fetch('/api/atelier/extract', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        lat, lon, radius, include: ['buildings', 'roads', 'landuse', 'water', 'parcels'], terrain: true, terrainN: 24
+        lat, lon, radius, include: ['buildings', 'roads', 'landuse', 'water', 'parcels'],
+        terrain: true, terrainN: 24
       })
     });
     if (!r.ok) {
-      /* Les routes d'Altiplan répondent avec un code d'erreur lisible : on le
-         traduit plutôt que d'afficher « HTTP 503 » à l'étudiant. */
       let code = '';
       try { code = (await r.json())?.error || ''; } catch { /* corps non JSON */ }
       throw new Error(MESSAGES_API[code] || `HTTP ${r.status}${code ? ' ' + code : ''}`);
     }
     const donnees = await r.json();
-    etat.ctx = contexteDepuis({ lat, lon, radius, shape, name: 'Emprise personnalisée',
-      elements: donnees.elements, terrain: donnees.terrain });
+    const nom = $('#man-place').value || 'Emprise personnalisée';
+    const ctx = contexteDepuis({ lat, lon, radius, shape, name: nom, elements: donnees.elements, terrain: donnees.terrain });
     etat.parcelle = [];
+    etat.axe = null;
     majParcelle();
-    etatSite(`${(donnees.elements || []).length.toLocaleString('fr-FR')} objets reçus`
+    appliquerContexte(ctx, `${(donnees.elements || []).length.toLocaleString('fr-FR')} objets reçus`
       + (donnees.warnings?.includes('RELIEF_UNAVAILABLE') ? ' · relief indisponible (courbes absentes)' : ''));
-    activerExports(true);
-    afficher();
+    majAxe();
   } catch (error) {
     etatSite(`Récupération impossible (${error.message}). L’exemple local reste utilisable hors ligne.`);
     toast('Site indisponible — utilisez l’exemple');
@@ -176,11 +219,229 @@ async function chargerSite() {
   }
 }
 
-/* ─────────────────────────── rendu ─────────────────────────── */
+/* ─────────────────────────── lieu : recherche et carte ─────────────────────────── */
+
+async function chargerLieux() {
+  if (etat.lieux) return etat.lieux;
+  try {
+    const r = await fetch(LIEUX_URL, { cache: 'force-cache' });
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    const d = await r.json();
+    etat.lieux = Array.isArray(d.lieux) ? d.lieux : [];
+  } catch {
+    etat.lieux = [];
+    toast('Répertoire des localités indisponible');
+  }
+  return etat.lieux;
+}
+
+function afficherResultats(liste, requete) {
+  const ul = $('#man-search-results');
+  if (!liste.length) {
+    ul.innerHTML = `<li class="man-results-vide">Aucune localité pour « ${requete} »</li>`;
+    ul.hidden = false;
+    return;
+  }
+  ul.innerHTML = liste.map((l, i) => {
+    const pop = l.population ? ` · ${Math.round(l.population / 1000)} k hab.` : '';
+    return `<li role="option" data-index="${i}" tabindex="0"><span><b>${escapeHtml(l.nom)}</b>`
+      + `${l.chefLieu ? ' · chef-lieu' : ''}</span>`
+      + `<small>${escapeHtml(l.wilaya)}${pop}</small></li>`;
+  }).join('');
+  ul.hidden = false;
+  $('#man-search').setAttribute('aria-expanded', 'true');
+  ul.querySelectorAll('li[data-index]').forEach(li => {
+    const choisir = () => {
+      const l = liste[Number(li.dataset.index)];
+      ul.hidden = true;
+      $('#man-search').setAttribute('aria-expanded', 'false');
+      choisirLieu(l);
+    };
+    li.addEventListener('click', choisir);
+    li.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); choisir(); } });
+  });
+}
+
+function escapeHtml(v) {
+  return String(v ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+}
+
+let minuterieRecherche = null;
+function surRecherche() {
+  const q = $('#man-search').value.trim();
+  clearTimeout(minuterieRecherche);
+  const ul = $('#man-search-results');
+  if (q.length < 2) { ul.hidden = true; return; }
+  minuterieRecherche = setTimeout(async () => {
+    const lieux = await chargerLieux();
+    afficherResultats(chercherLieux(lieux, q, 8), q);
+  }, 120);
+}
+
+const nomLieu = l => [l.nom, l.wilaya].filter(Boolean).join(', ');
+
+async function choisirLieu(lieu) {
+  const radius = Number($('#man-radius').value) || 600;
+  majChampsSite({ lat: lieu.lat, lon: lieu.lon, radius, name: nomLieu(lieu) });
+  $('#man-search').value = lieu.nom;
+  etatSite(`${nomLieu(lieu)} · ${lieu.lat.toFixed(4)}, ${lieu.lon.toFixed(4)} — récupération des données…`);
+  await chargerSite();
+}
+
+async function chargerCarte() {
+  const boite = $('#man-map');
+  try {
+    const r = await fetch(CARTE_URL, { cache: 'force-cache' });
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    etat.carte = await r.json();
+  } catch {
+    boite.innerHTML = '<p class="man-map-hint">Carte indisponible — saisissez les coordonnées.</p>';
+    return;
+  }
+  const c = etat.carte;
+  boite.innerHTML = `<svg viewBox="0 0 ${c.w} ${c.h}" role="img" aria-label="Contour de l’Algérie">`
+    + `<path d="${c.path}" fill="#DDE6DE" stroke="#5C7A66" stroke-width="1.1"/>`
+    + '<g id="man-map-points"></g>'
+    + '<circle id="man-map-marker" r="3.4" fill="#B8573A" stroke="#FFFFFF" stroke-width="1.2" '
+    + 'cx="-99" cy="-99" style="display:none"/>'
+    + '</svg><p class="man-map-note">Contour geoBoundaries (CC BY 4.0) — un clic fixe le site.</p>';
+  marquerCarte(Number($('#man-lat').value), Number($('#man-lon').value));
+  chargerLieux().then(tracerPoints);
+  boite.querySelector('svg').addEventListener('click', async evenement => {
+    const svg = boite.querySelector('svg');
+    const p = svg.createSVGPoint();
+    p.x = evenement.clientX; p.y = evenement.clientY;
+    const q = p.matrixTransform(svg.getScreenCTM().inverse());
+    const geo = inverserSurCarte(c, q.x, q.y);
+    if (!geo) return;
+    const lieux = await chargerLieux();
+    const proche = lieux.length ? plusProche(lieux, geo.lat, geo.lon) : null;
+    const nom = proche
+      ? `${proche.nom}${proche.wilaya ? ', ' + proche.wilaya : ''}`
+      : `${geo.lat.toFixed(3)}, ${geo.lon.toFixed(3)}`;
+    majChampsSite({ lat: geo.lat, lon: geo.lon, name: nom });
+    etatSite(`Point choisi sur la carte · ${nom}`);
+  });
+}
+
+/* Chefs-lieux seulement : 8 000 points feraient une carte illisible. */
+function tracerPoints() {
+  if (!etat.carte || !etat.lieux) return;
+  const g = $('#man-map-points');
+  if (!g) return;
+  const chefs = etat.lieux.filter(l => l[5] === 1);
+  g.innerHTML = chefs.map(l => {
+    const [x, y] = projeterSurCarte(etat.carte, l[2], l[3]);
+    return `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="1.1" fill="#3F5B4B" opacity=".55"/>`;
+  }).join('');
+}
+
+function marquerCarte(lat, lon) {
+  if (!etat.carte) return;
+  const m = $('#man-map-marker');
+  if (!m || !Number.isFinite(lat) || !Number.isFinite(lon)) return;
+  const [x, y] = projeterSurCarte(etat.carte, lat, lon);
+  m.setAttribute('cx', x.toFixed(1));
+  m.setAttribute('cy', y.toFixed(1));
+  m.style.display = '';
+}
+
+function geolocaliser() {
+  if (!navigator.geolocation) { etatSite('Géolocalisation non disponible dans ce navigateur.'); return; }
+  etatSite('Demande de position au navigateur…');
+  navigator.geolocation.getCurrentPosition(async position => {
+    const { latitude, longitude } = position.coords;
+    const lieux = await chargerLieux();
+    const proche = lieux.length ? plusProche(lieux, latitude, longitude) : null;
+    const nom = proche ? `${proche.nom}${proche.wilaya ? ', ' + proche.wilaya : ''}` : 'Ma position';
+    majChampsSite({ lat: Number(latitude.toFixed(4)), lon: Number(longitude.toFixed(4)), name: nom });
+    etatSite(`Position trouvée · ${nom}`);
+  }, erreur => {
+    etatSite(`Position refusée ou indisponible (${erreur.message}).`);
+  }, { enableHighAccuracy: false, timeout: 8000, maximumAge: 600000 });
+}
+
+/* ─────────────────────────── import ─────────────────────────── */
+
+async function importerFichier() {
+  const fichier = $('#man-import-file').files?.[0];
+  if (!fichier) { etatImport('Choisissez d’abord un fichier.'); return; }
+  let texte = '';
+  try {
+    texte = await fichier.text();
+  } catch {
+    etatImport('Lecture du fichier impossible.'); return;
+  }
+  etatImport(`Lecture de ${fichier.name}…`);
+
+  /* 1. projet Mise au net */
+  const projet = lireProjet(texte);
+  if (projet.ok) {
+    majChampsSite({ lat: projet.site.lat, lon: projet.site.lon, radius: projet.site.radius, shape: projet.site.shape, name: projet.site.name });
+    etat.parcelle = projet.parcelle;
+    majParcelle();
+    appliquerOptions(projet.options);
+    if (etat.ctx && Math.abs(etat.ctx.sLat - projet.site.lat) < 1e-6 && Math.abs(etat.ctx.sLng - projet.site.lon) < 1e-6) {
+      etat.axe = Array.isArray(projet.options.axe) && projet.options.axe.length === 2 ? projet.options.axe : etat.axe;
+      afficher();
+      etatImport(`Projet repris : ${projet.parcelle.length} sommets de parcelle, mêmes réglages.`);
+    } else {
+      etatImport(`Projet chargé (${projet.site.name}). Récupérez le site ou chargez l’exemple pour retrouver les données.`);
+    }
+    majAxe();
+    return;
+  }
+
+  /* 2. extrait Altiplan ou exemple : les données sont dans le fichier */
+  const extrait = lireExtrait(texte);
+  if (extrait.ok) {
+    majChampsSite({ lat: extrait.site.lat, lon: extrait.site.lon, radius: extrait.site.radius, shape: extrait.site.shape, name: extrait.site.name });
+    const ctx = contexteDepuis({ ...extrait.site, name: extrait.site.name, elements: extrait.elements, terrain: extrait.terrain });
+    etat.parcelle = [];
+    etat.axe = null;
+    majParcelle();
+    appliquerContexte(ctx, `Extrait importé · ${extrait.elements.length.toLocaleString('fr-FR')} objets`
+      + (extrait.terrain ? ' · relief inclus' : ' · sans relief'));
+    majAxe();
+    etatImport(`Extrait importé : ${extrait.elements.length.toLocaleString('fr-FR')} objets`
+      + (extrait.avertissements?.length ? ` — ${extrait.avertissements.join(' ; ')}` : ''));
+    return;
+  }
+
+  /* 3. GeoJSON : une parcelle ou un centre */
+  const origine = etat.ctx ? { lat: etat.ctx.sLat, lon: etat.ctx.sLng } : {
+    lat: Number($('#man-lat').value), lon: Number($('#man-lon').value)
+  };
+  const geo = lireGeoJSON(texte, origine);
+  if (!geo.ok) {
+    etatImport(`Import impossible : ${geo.erreur || extrait.erreur || 'format non reconnu'}.`);
+    return;
+  }
+  if (!etat.ctx && geo.centre?.lat != null) {
+    majChampsSite({ lat: geo.centre.lat, lon: geo.centre.lon });
+  }
+  if (geo.parcelle?.length >= 3) {
+    etat.parcelle = geo.parcelle.map(([x, y]) => [Math.round(x), Math.round(y)]);
+    majParcelle();
+    if (etat.ctx) afficher();
+  }
+  const morceaux = [
+    geo.parcelle?.length >= 3
+      ? `parcelle de ${geo.parcelle.length} sommets · ${Math.round(geo.aire).toLocaleString('fr-FR')} m²`
+      : 'aucune parcelle : centre seulement',
+    ...(geo.avertissements || [])
+  ];
+  etatImport(`GeoJSON importé — ${morceaux.join(' ; ')}.`);
+  if (!etat.ctx) etatImport('Chargez le site (étape 1) pour voir ce dessin sur la planche.');
+  toast('Import terminé');
+}
+
+/* ─────────────────────────── options et rendu ─────────────────────────── */
 
 function options() {
   const scale = $('#man-scale').value;
   return {
+    vue: etat.vue,
     style: etat.style,
     paper: $('#man-paper').value,
     orientation: $('#man-ori').value,
@@ -189,15 +450,44 @@ function options() {
     equipements: etat.couches.equipements,
     etiquettesCourbes: etat.etiquettes,
     parcelle: etat.parcelle,
-    titre: $('#man-title').value,
+    axe: etat.montrerAxe ? etat.axe : null,
+    azimut: Number($('#man-azimut').value) || 45,
+    elevation: Number($('#man-elevation').value) || 35,
+    exageration: Number($('#man-exag').value) || 3,
+    hauteurBati: Number($('#man-hdef').value) || undefined,
+    titre: titreCourant(),
     lieu: $('#man-place').value,
     auteur: $('#man-author').value,
     groupe: $('#man-group').value
   };
 }
 
+function titreCourant() {
+  const titre = $('#man-title').value;
+  if (etat.vue === 'axo' && /^plan de site$/i.test(titre.trim())) return 'Axonométrie';
+  if (etat.vue === 'coupe' && /^plan de site$/i.test(titre.trim())) return 'Coupe A–B';
+  return titre;
+}
+
+function appliquerOptions(o) {
+  if (!o) return;
+  if (o.vue && ['plan', 'axo', 'coupe'].includes(o.vue)) choisirVue(o.vue, { silencieux: true });
+  if (o.style) etat.style = o.style;
+  if (o.couches) etat.couches = { ...etat.couches, ...o.couches };
+  if (o.papier) $('#man-paper').value = o.papier;
+  if (o.orientation) $('#man-ori').value = o.orientation;
+  if (o.echelle !== undefined) $('#man-scale').value = String(o.echelle);
+  if (o.titre) $('#man-title').value = o.titre;
+  if (o.lieu) $('#man-place').value = o.lieu;
+  if (o.auteur) $('#man-author').value = o.auteur;
+  if (o.groupe) $('#man-group').value = o.groupe;
+  $$('#man-styles .man-chip').forEach(b => b.classList.toggle('on', b.dataset.style === etat.style));
+  $$('#man-layers .man-chip').forEach(b => b.classList.toggle('on', etat.couches[b.dataset.layer] !== false));
+}
+
 function afficher() {
   if (!etat.ctx) return;
+  if (!etat.axe) etat.axe = axeParDefaut(etat.ctx, etat.parcelle);
   let r;
   try {
     r = renderPlanche(etat.ctx, options());
@@ -211,27 +501,65 @@ function afficher() {
   boite.innerHTML = r.svg;
   masquerComparaison();
   lierClics();
-  statut(`1 : ${r.scale}${r.auto ? ' (auto)' : ''} · `
-    + (r.couvre
-      ? `toute l’emprise (${Math.round(2 * etat.ctx.curR)} m) tient dans la planche`
-      : `cadrage partiel : ${Math.round(r.emprise[0])} × ${Math.round(r.emprise[1])} m dessinés `
-        + `sur une emprise de ${Math.round(2 * etat.ctx.curR)} m`));
+  statut(resume(r));
   majStats(r.stats);
+  majCursor();
+}
+
+function resume(r) {
+  const emprise = Math.round(2 * etat.ctx.curR);
+  if (r.vue === 'coupe') {
+    return `Coupe · 1 : ${r.scale}${r.auto ? ' (auto)' : ''} · ${Math.round(r.longueur)} m · `
+      + `exagération verticale ×${r.exageration}`;
+  }
+  if (r.vue === 'axo') {
+    return `Axonométrie · 1 : ${r.scale}${r.auto ? ' (auto)' : ''} · `
+      + `${r.maquette.batiments} volumes · ${r.maquette.estimees} hauteurs estimées`;
+  }
+  return `1 : ${r.scale}${r.auto ? ' (auto)' : ''} · `
+    + (r.couvre
+      ? `toute l’emprise (${emprise} m) tient dans la planche`
+      : `cadrage partiel : ${Math.round(r.emprise[0])} × ${Math.round(r.emprise[1])} m dessinés `
+        + `sur une emprise de ${emprise} m`);
 }
 
 function majStats(s) {
-  const lignes = [
-    ['bâtiments', s.batiments.toLocaleString('fr-FR')],
-    ['emprise bâtie', `${(s.empriseBatie / 10000).toLocaleString('fr-FR', { maximumFractionDigits: 1 })} ha`],
-    ['voirie', `${(s.voirie / 1000).toLocaleString('fr-FR', { maximumFractionDigits: 1 })} km`],
-    ['altitudes', s.altitudes.min === null ? '—' : `${Math.round(s.altitudes.min)} – ${Math.round(s.altitudes.max)} m`],
-    ['hauteurs taguées', `${s.hauteurs}/${s.batiments}`],
-    ['parcelle', s.parcelle === null ? '—' : `${Math.round(s.parcelle).toLocaleString('fr-FR')} m²`]
-  ];
+  const lignes = [];
+  if (etat.vue === 'coupe' && s.coupe) {
+    lignes.push(['longueur', `${Math.round(s.coupe.longueur)} m`]);
+    lignes.push(['dénivelé', `${Math.round(s.coupe.zMax - s.coupe.zMin)} m`]);
+    lignes.push(['altitudes', `${Math.round(s.coupe.zMin)} – ${Math.round(s.coupe.zMax)} m`]);
+    lignes.push(['bâtiments traversés', s.coupe.bati]);
+  } else {
+    lignes.push(['bâtiments', s.batiments.toLocaleString('fr-FR')]);
+    lignes.push(['emprise bâtie', `${(s.empriseBatie / 10000).toLocaleString('fr-FR', { maximumFractionDigits: 1 })} ha`]);
+    lignes.push(['voirie', `${(s.voirie / 1000).toLocaleString('fr-FR', { maximumFractionDigits: 1 })} km`]);
+    lignes.push(['altitudes', s.altitudes.min === null ? '—' : `${Math.round(s.altitudes.min)} – ${Math.round(s.altitudes.max)} m`]);
+    lignes.push(['hauteurs taguées', `${s.hauteurs}/${s.batiments}`]);
+    if (s.estimees !== undefined) lignes.push(['hauteurs estimées', `${s.estimees}/${s.batiments}`]);
+    lignes.push(['parcelle', s.parcelle === null ? '—' : `${Math.round(s.parcelle).toLocaleString('fr-FR')} m²`]);
+  }
   $('#man-stats').innerHTML = lignes.map(([k, v]) => `<div><dt>${k}</dt><dd>${v}</dd></div>`).join('');
 }
 
-/* ─────────────────────────── parcelle ─────────────────────────── */
+/* ─────────────────────────── vues ─────────────────────────── */
+
+function choisirVue(vue, { silencieux = false } = {}) {
+  etat.vue = ['plan', 'axo', 'coupe'].includes(vue) ? vue : 'plan';
+  $$('#man-views .man-chip').forEach(b => {
+    const on = b.dataset.vue === etat.vue;
+    b.classList.toggle('on', on);
+    b.setAttribute('aria-checked', on ? 'true' : 'false');
+  });
+  $('#man-coupe-tools').hidden = etat.vue !== 'coupe';
+  /* le tracé de l'axe se fait sur le plan : l'outil reste visible dans les
+     deux vues, sinon on demande de cliquer sur une planche qu'on ne voit pas */
+  $('#man-axe-tools').hidden = !['plan', 'coupe'].includes(etat.vue);
+  $('#man-axo-tools').hidden = etat.vue !== 'axo';
+  if (!silencieux && etat.ctx) afficher();
+}
+
+/* ─────────────────────────── parcelle et axe ─────────────────────────── */
 
 function majParcelle() {
   const boite = $('#man-parcel');
@@ -239,45 +567,85 @@ function majParcelle() {
     boite.textContent = 'Aucun point — « Dessiner », puis cliquez sur la planche.';
     return;
   }
-  const points = etat.parcelle.map((p, i) =>
-    `${i + 1}. ${p[0].toFixed(0)} / ${p[1].toFixed(0)} m`).join('   ');
+  const points = etat.parcelle.map((p, i) => `${i + 1}. ${p[0].toFixed(0)} / ${p[1].toFixed(0)} m`).join('   ');
   let aire = 0;
-  if (etat.parcelle.length >= 3) {
-    for (let i = 0; i < etat.parcelle.length; i++) {
-      const a = etat.parcelle[i], b = etat.parcelle[(i + 1) % etat.parcelle.length];
-      aire += a[0] * b[1] - b[0] * a[1];
-    }
-    aire = Math.abs(aire / 2);
-  }
+  if (etat.parcelle.length >= 3) aire = Math.abs(polygoneAire(etat.parcelle));
   boite.textContent = points + (etat.parcelle.length >= 3
     ? `\nsurface ≈ ${Math.round(aire).toLocaleString('fr-FR')} m²` : '');
 }
 
-/* Clic sur la planche : millimètres papier → mètres du site. */
+function polygoneAire(pts) {
+  let twice = 0;
+  for (let i = 0; i < pts.length; i++) {
+    const a = pts[i], b = pts[(i + 1) % pts.length];
+    twice += a[0] * b[1] - b[0] * a[1];
+  }
+  return twice / 2;
+}
+
+function majAxe() {
+  const t = $('#man-axe-state');
+  if (!t) return;
+  if (!etat.axe) { t.textContent = 'Axe par défaut : ouest–est par le centre.'; return; }
+  const [[x0, y0], [x1, y1]] = etat.axe;
+  const L = Math.hypot(x1 - x0, y1 - y0);
+  const angle = (Math.atan2(y1 - y0, x1 - x0) * 180 / Math.PI).toFixed(0);
+  t.textContent = `Axe A → B : ${Math.round(L)} m, orienté ${angle}° depuis l’est `
+    + `(${x0.toFixed(0)}/${y0.toFixed(0)} → ${x1.toFixed(0)}/${y1.toFixed(0)} m).`;
+}
+
+function majCursor() {
+  const svg = $('#man-sheet svg');
+  if (!svg) return;
+  svg.style.cursor = (etat.dessinParcelle || etat.dessinAxe) ? 'crosshair' : 'default';
+}
+
+/* clic sur la planche : millimètres papier → mètres du site */
+function pointLocalDepuisClic(svg, evenement) {
+  const r = etat.dernier;
+  if (!r || (r.vue || 'plan') !== 'plan') return null;
+  const point = svg.createSVGPoint();
+  point.x = evenement.clientX; point.y = evenement.clientY;
+  const p = point.matrixTransform(svg.getScreenCTM().inverse());
+  const k = 1000 / r.scale;
+  const [pw, ph] = formatPapier($('#man-paper').value, $('#man-ori').value);
+  const dw = pw - 2 * MARGIN, dh = ph - 2 * MARGIN;
+  const cx = MARGIN + dw / 2, cy = MARGIN + dh / 2;
+  const vx = etat.parcelle.length
+    ? etat.parcelle.reduce((s, q) => s + q[0], 0) / etat.parcelle.length : 0;
+  const vy = etat.parcelle.length
+    ? etat.parcelle.reduce((s, q) => s + q[1], 0) / etat.parcelle.length : 0;
+  return [vx + (p.x - cx) / k, vy - (p.y - cy) / k];
+}
+
+let axeEnCours = [];
+
 function lierClics() {
   const svg = $('#man-sheet svg');
   if (!svg) return;
-  svg.style.cursor = etat.dessin ? 'crosshair' : 'default';
+  majCursor();
   svg.addEventListener('click', evenement => {
-    if (!etat.dessin) return;
-    const r = etat.dernier;
-    if (!r) return;
-    const point = svg.createSVGPoint();
-    point.x = evenement.clientX; point.y = evenement.clientY;
-    const p = point.matrixTransform(svg.getScreenCTM().inverse());
-    const k = 1000 / r.scale;
-    const [pw, ph] = formatPapier($('#man-paper').value, $('#man-ori').value);
-    const dw = pw - 2 * MARGIN, dh = ph - 2 * MARGIN;
-    const cx = MARGIN + dw / 2, cy = MARGIN + dh / 2;
-    const vx = etat.parcelle.length
-      ? etat.parcelle.reduce((s, q) => s + q[0], 0) / etat.parcelle.length : 0;
-    const vy = etat.parcelle.length
-      ? etat.parcelle.reduce((s, q) => s + q[1], 0) / etat.parcelle.length : 0;
-    const x = vx + (p.x - cx) / k;
-    const y = vy - (p.y - cy) / k;
-    etat.parcelle.push([Math.round(x), Math.round(y)]);
-    majParcelle();
-    afficher();
+    if (!etat.dessinParcelle && !etat.dessinAxe) return;
+    const point = pointLocalDepuisClic(svg, evenement);
+    if (!point) return;
+    if (etat.dessinParcelle) {
+      etat.parcelle.push([Math.round(point[0]), Math.round(point[1])]);
+      majParcelle();
+      afficher();
+      return;
+    }
+    axeEnCours.push([Math.round(point[0]), Math.round(point[1])]);
+    if (axeEnCours.length === 2) {
+      etat.axe = axeEnCours;
+      axeEnCours = [];
+      etat.dessinAxe = false;
+      $('#man-axe-draw').textContent = 'Tracer l’axe sur le plan';
+      majAxe();
+      choisirVue('coupe');
+      toast('Coupe calculée sur l’axe tracé');
+    } else {
+      statut('Premier point posé — cliquez le second point de l’axe.');
+    }
   });
 }
 
@@ -294,7 +662,7 @@ function comparer() {
   if (!etat.ctx) return;
   const boite = $('#man-compare-box');
   boite.innerHTML = ['site', 'figure-fond', 'nolli'].map(style => {
-    const r = renderPlanche(etat.ctx, { ...options(), style, parcelle: etat.parcelle });
+    const r = renderPlanche(etat.ctx, { ...options(), vue: 'plan', style });
     return `<figure><figcaption>${STYLES[style].fr}</figcaption><div class="man-sheet">${r.svg}</div></figure>`;
   }).join('');
   boite.hidden = false;
@@ -309,17 +677,31 @@ function comparer() {
 
 /* ─────────────────────────── exports ─────────────────────────── */
 
+const IDS_EXPORTS = ['#man-dxf', '#man-dxf-coupe', '#man-svg', '#man-png', '#man-print',
+  '#man-obj', '#man-stl', '#man-ifc', '#man-geojson', '#man-projet'];
+
 function activerExports(actif) {
-  for (const id of ['#man-dxf', '#man-svg', '#man-png', '#man-print']) $(id).disabled = !actif;
+  for (const id of IDS_EXPORTS) { const b = $(id); if (b) b.disabled = !actif; }
+}
+
+/* La maquette est coûteuse (mille bâtiments extrudés) : on la garde tant que
+   le site ne change pas. */
+function maquette() {
+  if (!etat.ctx) return null;
+  const signature = `${etat.ctx.sLat}|${etat.ctx.sLng}|${etat.ctx.curR}|${etat.ctx.shape}|`
+    + `${etat.ctx.D.build?.length}|${$('#man-hdef').value}`;
+  if (etat.maquette && etat.maquettePour === signature) return etat.maquette;
+  const sc = scene(etat.ctx, { couches: etat.couches });
+  etat.maquette = modeleDeScene(sc, etat.ctx, { hauteurBati: Number($('#man-hdef').value) || undefined });
+  etat.maquettePour = signature;
+  return etat.maquette;
 }
 
 function exporterDXF() {
   if (!etat.ctx) return;
   try {
     const r = dxfMiseAuNet(etat.ctx, {
-      couches: etat.couches,
-      parcelle: etat.parcelle,
-      boundary: [],
+      couches: etat.couches, parcelle: etat.parcelle, boundary: [],
       titre: `UrbaTrame - Mise au net - ${$('#man-place').value || ''}`
     });
     telecharger(r.dxf, nomFichier(etat.style, 'dxf'), 'application/dxf');
@@ -329,38 +711,165 @@ function exporterDXF() {
   }
 }
 
+function exporterDXFCoupe() {
+  if (!etat.ctx) return;
+  try {
+    const r = dxfCoupeMiseAuNet(etat.ctx, {
+      axe: etat.axe || axeParDefaut(etat.ctx, etat.parcelle),
+      hauteurBati: Number($('#man-hdef').value) || undefined,
+      titre: `UrbaTrame - Mise au net - ${$('#man-place').value || ''}`
+    });
+    telecharger(r.dxf, nomFichier('coupe', 'dxf'), 'application/dxf');
+    etatExport(`DXF de coupe écrit · ${Math.round(r.longueur)} m · ${r.batiments} bâtiment(s) traversé(s) · `
+      + `altitudes ${r.zMin.toFixed(1)}–${r.zMax.toFixed(1)} m`);
+  } catch (error) {
+    etatExport(`DXF de coupe impossible : ${error.message}`);
+  }
+}
+
 function exporterSVG() {
   if (!etat.dernier) return;
-  telecharger(etat.dernier.svg, nomFichier(etat.style, 'svg'), 'image/svg+xml');
+  telecharger(etat.dernier.svg, nomFichier(`${etat.vue}-${etat.style}`, 'svg'), 'image/svg+xml');
   etatExport('SVG écrit — vectoriel, à l’échelle, prêt pour l’impression grand format.');
 }
 
 async function exporterPNG() {
   if (!etat.dernier) return;
   try {
-    await versPNG(etat.dernier.svg, nomFichier(etat.style, 'png'), 300);
+    etatExport('Conversion PNG en cours…');
+    await versPNG(etat.dernier.svg, nomFichier(`${etat.vue}-${etat.style}`, 'png'), 300);
     etatExport('PNG écrit à 300 dpi sur la largeur de la planche.');
   } catch (error) {
     etatExport(`PNG impossible : ${error.message}`);
   }
 }
 
-function imprimer() {
-  window.print();
+function exporterOBJ() {
+  const m = maquette();
+  if (!m) return;
+  try {
+    const r = objMiseAuNet(etat.ctx, m);
+    telecharger(r.obj, nomFichier('maquette', 'obj'), 'text/plain');
+    etatExport(`OBJ écrit · ${r.sommets.toLocaleString('fr-FR')} sommets · ${r.faces.toLocaleString('fr-FR')} faces `
+      + `· ${m.stats.batiments} constructions · altitudes absolues`);
+  } catch (error) {
+    etatExport(`OBJ impossible : ${error.message}`);
+  }
 }
+
+function exporterSTL() {
+  const m = maquette();
+  if (!m) return;
+  try {
+    const r = stlMiseAuNet(etat.ctx, m);
+    telecharger(r.stl, nomFichier('maquette', 'stl'), 'model/stl');
+    etatExport(`STL écrit · ${r.facettes.toLocaleString('fr-FR')} facettes`);
+  } catch (error) {
+    etatExport(`STL impossible : ${error.message}`);
+  }
+}
+
+function exporterIFC() {
+  const m = maquette();
+  if (!m) return;
+  try {
+    const r = ifcMiseAuNet(etat.ctx, m, {
+      titre: `Mise au net - ${$('#man-place').value || etat.ctx.siteName || 'site'}`,
+      auteur: $('#man-author').value || 'UrbaTrame'
+    });
+    telecharger(r.ifc, nomFichier('bim', 'ifc'), 'application/x-step');
+    etatExport(`IFC 4 écrit · ${r.constructions} constructions · ${r.entites.toLocaleString('fr-FR')} entités `
+      + `· site géoréférencé (${etat.ctx.sLat.toFixed(4)}, ${etat.ctx.sLng.toFixed(4)})`);
+  } catch (error) {
+    etatExport(`IFC impossible : ${error.message}`);
+  }
+}
+
+function exporterGeoJSON() {
+  const m = maquette();
+  if (!m) return;
+  try {
+    const r = geojsonMiseAuNet(etat.ctx, m, { parcelle: etat.parcelle });
+    telecharger(r.geojson, nomFichier('sig', 'geojson'), 'application/geo+json');
+    etatExport(`GeoJSON écrit · ${r.objets.toLocaleString('fr-FR')} objets en WGS84 (bâti, parcelle, emprise)`);
+  } catch (error) {
+    etatExport(`GeoJSON impossible : ${error.message}`);
+  }
+}
+
+function exporterProjet() {
+  if (!etat.ctx) return;
+  try {
+    const texte = ecrireProjet({
+      site: {
+        lat: etat.ctx.sLat, lon: etat.ctx.sLng, radius: etat.ctx.curR,
+        shape: etat.ctx.shape, name: $('#man-place').value || etat.ctx.siteName
+      },
+      options: options(),
+      parcelle: etat.parcelle
+    });
+    telecharger(texte, nomFichier('projet', 'json'), 'application/json');
+    etatExport('Projet écrit — réimportable ici pour reprendre le travail (données à recharger).');
+  } catch (error) {
+    etatExport(`Projet impossible : ${error.message}`);
+  }
+}
+
+function imprimer() { window.print(); }
 
 /* ─────────────────────────── câblage ─────────────────────────── */
 
 $('#man-sample').addEventListener('click', chargerExemple);
 $('#man-load').addEventListener('click', chargerSite);
+$('#man-geoloc').addEventListener('click', geolocaliser);
 $('#man-render').addEventListener('click', afficher);
 $('#man-compare').addEventListener('click', comparer);
+$('#man-import').addEventListener('click', importerFichier);
+
+$('#man-search').addEventListener('input', surRecherche);
+$('#man-search').addEventListener('focus', chargerLieux);
+$('#man-search').addEventListener('keydown', e => {
+  if (e.key !== 'Escape') return;
+  $('#man-search-results').hidden = true;
+  $('#man-search').setAttribute('aria-expanded', 'false');
+});
+
+$$('#man-views .man-chip').forEach(bouton => {
+  bouton.addEventListener('click', () => choisirVue(bouton.dataset.vue));
+});
+
+$('#man-axe-draw').addEventListener('click', () => {
+  if (etat.vue !== 'plan') { choisirVue('plan'); }
+  etat.dessinAxe = !etat.dessinAxe;
+  axeEnCours = [];
+  $('#man-axe-draw').textContent = etat.dessinAxe ? 'Annuler le tracé' : 'Tracer l’axe sur le plan';
+  statut(etat.dessinAxe ? 'Cliquez le point A, puis le point B sur le plan.' : '');
+  majCursor();
+});
+$('#man-axe-show').addEventListener('click', () => {
+  etat.montrerAxe = !etat.montrerAxe;
+  $('#man-axe-show').classList.toggle('on', etat.montrerAxe);
+  $('#man-axe-show').setAttribute('aria-pressed', etat.montrerAxe ? 'true' : 'false');
+  if (etat.vue === 'plan') afficher();
+});
+$('#man-axe-reset').addEventListener('click', () => {
+  etat.axe = etat.ctx ? axeParDefaut(etat.ctx, etat.parcelle) : null;
+  majAxe();
+  if (etat.vue === 'coupe') afficher();
+});
+for (const id of ['#man-exag', '#man-hdef', '#man-azimut', '#man-elevation']) {
+  $(id).addEventListener('change', () => {
+    etat.maquette = null;
+    if (etat.ctx) afficher();
+  });
+}
+
 $('#man-draw').addEventListener('click', () => {
-  etat.dessin = !etat.dessin;
-  $('#man-draw').textContent = etat.dessin ? 'Terminer le tracé' : 'Dessiner sur la planche';
-  $('#man-draw').classList.toggle('man-btn-primary', etat.dessin);
-  const svg = $('#man-sheet svg');
-  if (svg) svg.style.cursor = etat.dessin ? 'crosshair' : 'default';
+  etat.dessinParcelle = !etat.dessinParcelle;
+  if (etat.dessinParcelle && etat.vue !== 'plan') choisirVue('plan');
+  $('#man-draw').textContent = etat.dessinParcelle ? 'Terminer le tracé' : 'Dessiner sur la planche';
+  $('#man-draw').classList.toggle('man-btn-primary', etat.dessinParcelle);
+  majCursor();
 });
 $('#man-clear').addEventListener('click', () => {
   etat.parcelle = [];
@@ -380,6 +889,7 @@ $$('#man-layers .man-chip').forEach(bouton => {
     const couche = bouton.dataset.layer;
     etat.couches[couche] = !etat.couches[couche];
     bouton.classList.toggle('on', etat.couches[couche]);
+    etat.maquette = null;
     afficher();
   });
 });
@@ -395,16 +905,24 @@ for (const id of ['#man-title', '#man-place', '#man-author', '#man-group']) {
   $(id).addEventListener('change', afficher);
 }
 $('#man-dxf').addEventListener('click', exporterDXF);
+$('#man-dxf-coupe').addEventListener('click', exporterDXFCoupe);
 $('#man-svg').addEventListener('click', exporterSVG);
 $('#man-png').addEventListener('click', exporterPNG);
+$('#man-obj').addEventListener('click', exporterOBJ);
+$('#man-stl').addEventListener('click', exporterSTL);
+$('#man-ifc').addEventListener('click', exporterIFC);
+$('#man-geojson').addEventListener('click', exporterGeoJSON);
+$('#man-projet').addEventListener('click', exporterProjet);
 $('#man-print').addEventListener('click', imprimer);
 document.addEventListener('keydown', e => { if (e.key === 'Escape') masquerComparaison(); });
 
-/* Le contexte du noyau (engine.js) est chargé par la page : sans lui, les
-   courbes de niveau ne peuvent pas être tracées. On le signale plutôt que de
-   dessiner un plan muet. */
+/* Le noyau graphique (engine.js) fournit les courbes de niveau : sans lui, on
+   le dit plutôt que de dessiner un plan muet. */
 if (!globalThis.FMEngine?.contours) {
   etatSite('Noyau graphique absent : les courbes de niveau seront omises.');
 }
 
+chargerCarte();
 activerExports(false);
+choisirVue('plan', { silencieux: true });
+majAxe();
