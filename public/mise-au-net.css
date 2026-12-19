@@ -141,6 +141,22 @@ details.man-sub code{font-size:11px;background:#F1EEE7;padding:0 3px;border-radi
 .man-map{margin-top:8px;border:1px solid var(--border);border-radius:10px;background:#F4F6F4;
   padding:6px;position:relative;min-height:120px}
 .man-map svg{display:block;width:100%;height:auto;cursor:crosshair}
+.man-map-actions{display:flex;gap:6px;margin:6px 0 0;flex-wrap:wrap}
+.man-map-actions .man-btn{flex:0 0 auto}
+
+/* Le cadrage : commune d'abord, quartier ensuite. Le bloc reste discret quand
+   rien n'est choisi, et dit toujours d'où vient le contour. */
+.man-cadre{margin:10px 0 0;padding:9px 10px;border:1px solid var(--border);
+  border-radius:10px;background:var(--primary-soft)}
+.man-cadre[hidden]{display:none}
+.man-cadre .man-export-titre{margin:0 0 3px}
+.man-cadre .man-hint{margin:0 0 6px}
+.man-quartiers{display:flex;flex-wrap:wrap;gap:5px;margin:0 0 4px}
+.man-quartiers .man-chip{font-size:12px;padding:4px 9px}
+.man-quartiers .man-chip small{display:block;font-size:10px;color:var(--muted-foreground);
+  font-weight:400;line-height:1.2}
+.man-quartiers .man-chip.on{background:var(--primary);color:#fff}
+.man-quartiers .man-chip.on small{color:rgba(255,255,255,.8)}
 .man-map-hint{margin:0;font-size:11.5px;color:var(--muted-foreground);padding:6px}
 .man-map .man-map-note{margin:2px 0 0;font-size:10.5px;color:var(--muted-foreground-2)}
 

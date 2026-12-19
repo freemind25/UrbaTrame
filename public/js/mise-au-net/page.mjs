@@ -35,6 +35,9 @@ import {
   chercherLieux, plusProche, projeterSurCarte, inverserSurCarte,
   lireGeoJSON, lireProjet, ecrireProjet, lireExtrait
 } from './site.mjs';
+import {
+  communeDe, quartiersDansCommune, cadrageCommune, rayonDeCommune, distanceM
+} from './cadrage.mjs';
 import { regleImpression } from './impression.mjs';
 import { decouperGeodata, fondGeo, fichiersGeodata } from './geodata.mjs';
 import { construireLot, lisezMoi, nomSûr, NOM_LOT } from './lot.mjs';
@@ -44,6 +47,9 @@ const $$ = selector => [...document.querySelectorAll(selector)];
 
 const SAMPLE_URL = '/data/atelier-elkhroub.json';
 const LIEUX_URL = '/data/communes-dz.json';
+/* Contours communaux (GADM niveau 2, simplifiés, non officiels) : c'est ce qui
+   permet de montrer la ville entière avant de choisir un quartier. */
+const LIMITES_URL = '/data/communes-dz-limites.json';
 const CARTE_URL = '/data/carte-algerie.json';
 
 /* Réponses d'erreur connues de /api/atelier/extract, dites en clair. Un
@@ -79,6 +85,12 @@ const etat = {
   dernier: null,
   charger: false,
   lieux: null,
+  /* cadrage : le contour communal et la vue de la carte ('pays' ou 'commune') */
+  limites: null,
+  commune: null,
+  periodeCommune: null,
+  vueCarte: 'pays',
+  vueDefaut: null,
   carte: null,
   maquette: null,
   maquettePour: null,
@@ -174,6 +186,7 @@ function majChampsSite({ lat, lon, radius, shape, name }) {
   if (shape) $('#man-shape').value = shape;
   if (name) { $('#man-place').value = name; }
   marquerCarte(Number($('#man-lat').value), Number($('#man-lon').value));
+  majCadrage();
 }
 
 function appliquerContexte(ctx, message) {
@@ -323,6 +336,8 @@ const nomLieu = l => [l.nom, l.wilaya].filter(Boolean).join(', ');
 async function choisirLieu(lieu) {
   const radius = Number($('#man-radius').value) || 600;
   majChampsSite({ lat: lieu.lat, lon: lieu.lon, radius, name: nomLieu(lieu) });
+  /* choisir une localité, c'est choisir une ville : on la montre entière */
+  majCadrage({ cadrer: true });
   $('#man-search').value = lieu.nom;
   const resume = majZone(nomLieu(lieu));
   etatSite(`${nomLieu(lieu)} · ${lieu.lat.toFixed(4)}, ${lieu.lon.toFixed(4)} · ${resume.libelle} — récupération des données…`);
@@ -340,18 +355,32 @@ async function chargerCarte() {
     return;
   }
   const c = etat.carte;
-  boite.innerHTML = `<svg viewBox="0 0 ${c.w} ${c.h}" role="img" aria-label="Contour de l’Algérie">`
-    + `<path d="${c.path}" fill="#DDE6DE" stroke="#5C7A66" stroke-width="1.1"/>`
+  /* Le ratio du cadre est figé : sans cela, « voir la commune » (viewBox étroit)
+     faisait grandir la carte jusqu'à 800 px de haut et poussait les boutons. */
+  boite.innerHTML = `<svg viewBox="0 0 ${c.w} ${c.h}" style="aspect-ratio:${c.w}/${c.h}" `
+    + `preserveAspectRatio="xMidYMid meet" role="img" aria-label="Contour de l’Algérie">`
+    + `<path d="${c.path}" fill="#DDE6DE" stroke="#5C7A66" stroke-width="1.1" `
+    + 'vector-effect="non-scaling-stroke"/>'
+    + '<path id="man-map-contour" d="" fill="#B8573A" fill-opacity=".18" stroke="#8A3E28" '
+    + 'stroke-width="1.6" stroke-linejoin="round" vector-effect="non-scaling-stroke" '
+    + 'style="display:none"/>'
     + '<g id="man-map-points"></g>'
+    + '<g id="man-map-quartiers" style="pointer-events:none"></g>'
     + '<circle id="man-map-ring" r="7.5" fill="none" stroke="#B8573A" stroke-width="1" '
-    + 'stroke-dasharray="2 2" cx="-99" cy="-99" style="display:none"/>'
+    + 'vector-effect="non-scaling-stroke" stroke-dasharray="2 2" cx="-99" cy="-99" '
+    + 'style="display:none"/>'
     + '<circle id="man-map-marker" r="3.4" fill="#B8573A" stroke="#FFFFFF" stroke-width="1.2" '
-    + 'cx="-99" cy="-99" style="display:none"/>'
-    + '</svg><p class="man-map-note">Contour geoBoundaries (CC BY 4.0) — un clic fixe le site. '
-    + 'Le repère marque le <b>centre</b> ; la zone d’étude se règle ci-dessous et se lit sur la planche '
-    + '(à cette échelle du pays, 1 200 m tiendraient dans un dixième de pixel).</p>';
+    + 'vector-effect="non-scaling-stroke" cx="-99" cy="-99" style="display:none"/>'
+    + '</svg><p class="man-map-note">Contour pays geoBoundaries (CC BY 4.0) ; commune en rouge, '
+    + 'contour GADM simplifié (non officiel). Un clic fixe le point du site. <b>Voir la commune</b> '
+    + 'cadre la ville entière, <b>Vue du pays</b> revient à l’Algérie — à cette échelle, 1 200 m '
+    + 'tiendraient dans un dixième de pixel.</p>';
+  etat.vueDefaut = { x: 0, y: 0, w: c.w, h: c.h };
   marquerCarte(Number($('#man-lat').value), Number($('#man-lon').value));
   chargerLieux().then(tracerPoints);
+  /* au chargement, la carte ouvre sur la **commune** du point courant : c'est
+     le périmètre de la ville qu'on veut voir avant de choisir un quartier */
+  majCadrage({ cadrer: true });
   boite.querySelector('svg').addEventListener('click', async evenement => {
     const svg = boite.querySelector('svg');
     const p = svg.createSVGPoint();
@@ -368,6 +397,209 @@ async function chargerCarte() {
     const resume = majZone(nom);
     etatSite(`Point choisi sur la carte · ${nom} · ${resume.libelle} — « Récupérer ce site » charge le fond`);
   });
+}
+
+/* ─────────────────────── la commune, puis le quartier ───────────────────────
+   L'ordre manquait : on choisissait un point, la page posait un cercle de 600 m
+   et ne montrait jamais la ville. Ici, le point choisi désigne d'abord une
+   **commune** (contour GADM simplifié, non officiel) que la carte sait cadrer,
+   puis une **localité** de cette commune sert de point de départ. Le contour
+   communal cadre la vue ; il ne devient pas l'emprise chargée — les données OSM
+   s'arrêtent à 3 000 m de diamètre, et le dire vaut mieux que le laisser croire.
+   ─────────────────────────────────────────────────────────────────────────── */
+
+async function chargerLimites() {
+  if (etat.limites) return etat.limites;
+  try {
+    const r = await fetch(LIMITES_URL, { cache: 'force-cache' });
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    const d = await r.json();
+    etat.limites = Array.isArray(d.communes) ? d.communes : [];
+    etat.limitesSource = d.source || '';
+  } catch {
+    etat.limites = [];
+    etat.limitesSource = '';
+  }
+  return etat.limites;
+}
+
+const fr = (v, o) => String(Number(v).toLocaleString('fr-FR', o));
+
+/* Trace le contour communal sur la carte du pays. */
+function tracerCommune(commune) {
+  const chemin = $('#man-map-contour');
+  if (!chemin) return;
+  if (!commune || !etat.carte) { chemin.style.display = 'none'; chemin.setAttribute('d', ''); return; }
+  const morceaux = [];
+  for (const ring of commune.r || []) {
+    let d = '';
+    for (let i = 0; i < ring.length; i += 2) {
+      const [x, y] = projeterSurCarte(etat.carte, ring[i + 1], ring[i]);
+      d += `${i ? 'L' : 'M'}${x.toFixed(1)},${y.toFixed(1)}`;
+    }
+    if (d) morceaux.push(`${d}Z`);
+  }
+  chemin.setAttribute('d', morceaux.join(''));
+  chemin.style.display = morceaux.length ? '' : 'none';
+}
+
+/* Deux vues : le pays entier, ou la commune. La vue de la commune est ce que
+   l'utilisateur demandait depuis le début — voir la ville avant le quartier. */
+/* À l'échelle du pays, un repère de 3 unités se voit ; à l'échelle d'une
+   commune, il couvre la moitié du cadre. Les rayons suivent donc la fenêtre, et
+   les chefs-lieux disparaissent quand on entre dans la commune — ce sont des
+   points de repère nationaux, pas des quartiers. */
+function ajusterDecor() {
+  const svg = $('#man-map svg');
+  if (!svg) return;
+  const [, , w] = String(svg.getAttribute('viewBox') || '0 0 420 470').split(/\s+/).map(Number);
+  const k = Number.isFinite(w) && w > 0 ? w : 420;
+  const marqueur = $('#man-map-marker');
+  const anneau = $('#man-map-ring');
+  if (marqueur) marqueur.setAttribute('r', (k / 120).toFixed(2));
+  if (anneau) anneau.setAttribute('r', (k / 70).toFixed(2));
+  const points = $('#man-map-points');
+  if (points) points.style.display = etat.vueCarte === 'commune' ? 'none' : '';
+  tracerQuartiers();
+  /* l'anneau figure la zone d'étude : à l'échelle d'une commune (15 km) un
+     rayon de 600 m ferait un pixel, le montrer serait mentir */
+  if (anneau && etat.vueCarte === 'commune') anneau.style.display = 'none';
+}
+
+function cadrerCarte(vue) {
+  const svg = $('#man-map svg');
+  if (!svg || !etat.carte) return;
+  if (vue === 'commune' && etat.commune) {
+    const cadre = cadrageCommune(etat.carte, etat.commune.r, projeterSurCarte);
+    if (cadre) {
+      svg.setAttribute('viewBox', `${cadre.x.toFixed(1)} ${cadre.y.toFixed(1)} `
+        + `${cadre.w.toFixed(1)} ${cadre.h.toFixed(1)}`);
+      etat.vueCarte = 'commune';
+      ajusterDecor();
+      return;
+    }
+  }
+  const d = etat.vueDefaut || { x: 0, y: 0, w: etat.carte.w, h: etat.carte.h };
+  svg.setAttribute('viewBox', `${d.x} ${d.y} ${d.w} ${d.h}`);
+  etat.vueCarte = 'pays';
+  ajusterDecor();
+}
+
+/* Ce que le cadrage affiche : commune trouvée, quartiers connus dedans. */
+async function majCadrage({ cadrer = false } = {}) {
+  const boite = $('#man-cadre');
+  if (!boite) return;
+  const lat = Number($('#man-lat').value), lon = Number($('#man-lon').value);
+  if (!Number.isFinite(lat) || !Number.isFinite(lon)) { boite.hidden = true; return; }
+  const jetons = `${lat.toFixed(5)}|${lon.toFixed(5)}`;
+  if (etat.periodeCommune === jetons && etat.commune) { if (cadrer) cadrerCarte('commune'); return; }
+  etat.periodeCommune = jetons;
+
+  const communes = await chargerLimites();
+  const trouve = communeDe(communes, lat, lon);
+  etat.commune = trouve ? trouve.commune : null;
+  tracerCommune(etat.commune);
+  const bouton = $('#man-map-commune');
+  if (bouton) bouton.disabled = !etat.commune;
+
+  const etatCommune = $('#man-commune-state');
+  const liste = $('#man-quartiers');
+  const note = $('#man-quartiers-note');
+  if (!etat.commune) {
+    boite.hidden = false;
+    if (etatCommune) {
+      etatCommune.textContent = communes.length
+        ? 'Aucune commune trouvée à ce point (au large, ou hors du jeu de contours GADM). '
+          + 'Choisissez un point sur le territoire, ou saisissez les coordonnées.'
+        : 'Contours communaux indisponibles — la recherche de localité reste utilisable.';
+    }
+    if (liste) liste.innerHTML = '';
+    if (note) note.textContent = '';
+    return;
+  }
+  boite.hidden = false;
+  const c = etat.commune;
+  const s = resumeCommune(c, trouve.exact, trouve.distanceKm);
+  if (etatCommune) etatCommune.textContent = s;
+  if (cadrer) cadrerCarte('commune');
+
+  /* Quartiers : les localités du répertoire qui tombent dans le contour. Ce
+     sont des localités connues, pas des quartiers administratifs — la note le
+     dit, et la carte reste le moyen de choisir un point libre. */
+  const lieux = await chargerLieux();
+  const quartiers = quartiersDansCommune(lieux, c, { limite: 14 });
+  const choisi = { lat, lon };
+  if (liste) {
+    liste.innerHTML = quartiers.map(q => {
+      const actif = distanceM(q.lat, q.lon, choisi.lat, choisi.lon) < 400;
+      const detail = q.population
+        ? `${fr(q.population, { notation: 'compact', maximumFractionDigits: 1 })} hab`
+        : (q.chefLieu ? 'chef-lieu' : 'localité');
+      return `<button class="man-chip${actif ? ' on' : ''}" data-quartier="${q.lat},${q.lon}" `
+        + `data-nom="${q.nom.replace(/"/g, '&quot;')}" `
+        + `title="${q.nom} — ${detail}, à ${fr(Math.round(q.distanceM / 100) / 10)} km du centre communal">`
+        + `${q.nom}<small>${detail}</small></button>`;
+    }).join('');
+    liste.querySelectorAll('[data-quartier]').forEach(b => {
+      b.addEventListener('click', () => choisirQuartier(b.dataset.quartier, b.dataset.nom));
+    });
+  }
+  etat.quartiers = quartiers;
+  etat.pointCourant = { lat, lon };
+  tracerQuartiers();
+  if (note) {
+    note.textContent = quartiers.length
+      ? `${quartiers.length} localité(s) connue(s) dans la commune — cliquez-en une, ou cliquez `
+        + 'n’importe où dans le contour. Ce sont des localités du répertoire GeoNames, '
+        + 'pas un découpage administratif de quartiers.'
+      : 'Aucune localité du répertoire ne tombe dans cette commune : cliquez sur la carte '
+        + 'pour poser le point vous-même.';
+  }
+}
+
+/* Les quartiers sur la carte : sans eux, la liste du panneau resterait une
+   liste de noms sans lieu. Pastilles non cliquables — le clic sur la carte
+   choisit déjà le point ; elles servent à voir où l'on met les pieds. */
+function tracerQuartiers() {
+  const g = $('#man-map-quartiers');
+  if (!g || !etat.carte) return;
+  const svg = $('#man-map svg');
+  const [, , w] = String(svg?.getAttribute('viewBox') || '0 0 420 470').split(/\s+/).map(Number);
+  const k = Number.isFinite(w) && w > 0 ? w : 420;
+  const choisi = etat.pointCourant;
+  g.innerHTML = (etat.quartiers || []).map(q => {
+    const [x, y] = projeterSurCarte(etat.carte, q.lat, q.lon);
+    const actif = choisi && distanceM(q.lat, q.lon, choisi.lat, choisi.lon) < 400;
+    return `<circle cx="${x.toFixed(3)}" cy="${y.toFixed(3)}" r="${(k / (actif ? 60 : 90)).toFixed(3)}" `
+      + `fill="${actif ? '#8A3E28' : '#B8573A'}" stroke="#FFFFFF" `
+      + 'vector-effect="non-scaling-stroke" stroke-width="1"/>';
+  }).join('');
+  g.style.display = etat.vueCarte === 'commune' ? '' : 'none';
+}
+
+function resumeCommune(c, exact, distanceKm) {
+  const r = rayonDeCommune(c);
+  const base = `Commune de ${c.n}${c.w ? ` · ${c.w}` : ''} · ${fr(c.a, { maximumFractionDigits: 1 })} km²`
+    + (r ? ` · environ ${fr(Math.round(r / 100) / 10)} km de rayon` : '');
+  const source = ' · contour GADM simplifié, non officiel';
+  const repli = exact ? '' : ` · point hors du contour : commune la plus proche, à `
+    + `${fr(Math.round((distanceKm || 0) * 10) / 10, { maximumFractionDigits: 1 })} km`;
+  return base + source + repli;
+}
+
+/* Choisir un quartier : le point s'y pose, la zone reprend une taille de
+   quartier, et la planche le dit. Rien n'est chargé sans un clic sur
+   « Récupérer ce site ». */
+function choisirQuartier(coordonnees, nom) {
+  const [lat, lon] = String(coordonnees).split(',').map(Number);
+  if (!Number.isFinite(lat) || !Number.isFinite(lon)) return;
+  majChampsSite({ lat, lon, name: nom || '' });
+  const rayon = Math.min(1500, Math.max(300, Number($('#man-radius').value) || 600));
+  $('#man-radius').value = rayon;
+  const resume = majZone(nom || '');
+  etatSite(`Quartier « ${nom} » retenu · ${resume.libelle} — « Récupérer ce site » charge le fond`);
+  majCadrage();
+  if (etat.ctx) afficher();
 }
 
 /* Chefs-lieux seulement : 8 000 points feraient une carte illisible. */
@@ -394,8 +626,9 @@ function marquerCarte(lat, lon) {
   if (anneau) {
     anneau.setAttribute('cx', x.toFixed(1));
     anneau.setAttribute('cy', y.toFixed(1));
-    anneau.style.display = '';
+    anneau.style.display = etat.vueCarte === 'commune' ? 'none' : '';
   }
+  ajusterDecor();
 }
 
 function geolocaliser() {
@@ -1537,6 +1770,20 @@ $('#man-mq-fit')?.addEventListener('click', calerMaquetteSurParcelle);
 $('#man-mq-extrusion')?.addEventListener('change', () => {
   if (/\.dxf$/i.test(etat.importeeNom || '')) etatImport('Hauteur d’extrusion modifiée : réimportez le DXF pour l’appliquer.');
 });
+
+$('#man-map-commune')?.addEventListener('click', () => {
+  if (!etat.commune) return;
+  cadrerCarte('commune');
+  statut(`Carte cadrée sur la commune de ${etat.commune.n} · `
+    + `${fr(etat.commune.a, { maximumFractionDigits: 1 })} km²`);
+});
+$('#man-map-pays')?.addEventListener('click', () => {
+  cadrerCarte('pays');
+  statut('Carte du pays — le contour de la commune reste dessiné.');
+});
+for (const id of ['#man-lat', '#man-lon']) {
+  $(id)?.addEventListener('change', () => { etat.periodeCommune = null; majCadrage(); });
+}
 
 $('#man-search').addEventListener('input', surRecherche);
 $('#man-search').addEventListener('focus', chargerLieux);
