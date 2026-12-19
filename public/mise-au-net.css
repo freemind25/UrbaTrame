@@ -51,6 +51,12 @@
 .man-panel input,.man-panel select{width:100%;margin-top:4px;padding:7px 8px;border-radius:8px;
   border:1px solid var(--border);background:#fff;color:var(--foreground);font:500 13px var(--sans)}
 .man-row{display:grid;grid-template-columns:1fr auto;gap:6px}
+/* deux boutons de même poids (recaler / retirer) */
+.man-btns2{display:flex;gap:6px;margin-top:8px}
+.man-btns2 .man-btn{flex:1}
+details.man-sub summary{cursor:pointer;font-size:12px;font-weight:600;padding:4px 0;color:var(--ink,#17150F)}
+details.man-sub[open] summary{margin-bottom:4px}
+details.man-sub code{font-size:11px;background:#F1EEE7;padding:0 3px;border-radius:3px}
 
 .man-chips{display:flex;flex-wrap:wrap;gap:5px;margin-top:8px}
 .man-chip{font:600 11.5px var(--sans);padding:6px 10px;border-radius:999px;cursor:pointer;

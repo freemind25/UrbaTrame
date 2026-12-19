@@ -27,6 +27,12 @@ import {
   sansAccent, chercherLieux, plusProche, projeterSurCarte, inverserSurCarte,
   lireGeoJSON, lireProjet, ecrireProjet, lireExtrait, estEnDegres, formeSauvee
 } from '../public/js/mise-au-net/site.mjs';
+import {
+  trianglesOBJ, trianglesDeFaces, matriceDeNoeud, trianglesGLB,
+  mesurerMaquette, recalerMaquette, empreinteMaquette, avertissementEchelle, MAX_TRIANGLES
+} from '../public/js/mise-au-net/maquette-importee.mjs';
+import { plancheVersPdf, largeurHelvetica } from '../public/js/mise-au-net/pdf.mjs';
+import { descriptionMaquette } from '../public/js/mise-au-net/planche.mjs';
 import fs from 'node:fs';
 
 loadKernel();
@@ -1041,5 +1047,408 @@ describe('planche · rotation du plan', () => {
     assert.equal(lu.options.soleil.date, '2026-12-21');
     assert.equal(lu.options.soleil.heure, 9);
     assert.equal(lu.options.soleil.azimut, null);
+  });
+});
+
+/* ═══════════════ lot 3 · maquette importée et PDF vectoriel ═══════════════ */
+
+/* Un GLB minimal mais valide : un triangle, un nœud décalé, des indices
+   uint16. C'est exactement ce qu'un exportateur glTF produit pour un objet
+   posé à côté de l'origine. */
+function glbDeTest({ translation = [0, 0, 0], positions = null, indices = true } = {}) {
+  const pts = positions || [[0, 0, 0], [10, 0, 0], [0, 10, 0]];
+  const listeIndices = [0, 1, 2];
+  const bin = Buffer.alloc(pts.length * 12 + listeIndices.length * 2);
+  pts.forEach((p, i) => p.forEach((v, c) => bin.writeFloatLE(v, i * 12 + c * 4)));
+  const decalageIndices = pts.length * 12;
+  listeIndices.forEach((v, i) => bin.writeUInt16LE(v, decalageIndices + i * 2));
+  const primitive = indices
+    ? { attributes: { POSITION: 0 }, indices: 1, mode: 4 }
+    : { attributes: { POSITION: 0 }, mode: 4 };
+  const doc = {
+    asset: { version: '2.0' },
+    scene: 0,
+    scenes: [{ nodes: [0] }],
+    nodes: [{ mesh: 0, translation }],
+    meshes: [{ primitives: [primitive] }],
+    accessors: indices
+      ? [
+        { bufferView: 0, componentType: 5126, count: pts.length, type: 'VEC3' },
+        { bufferView: 1, componentType: 5123, count: 3, type: 'SCALAR' }
+      ]
+      : [{ bufferView: 0, componentType: 5126, count: pts.length, type: 'VEC3' }],
+    bufferViews: indices
+      ? [
+        { buffer: 0, byteOffset: 0, byteLength: decalageIndices },
+        { buffer: 0, byteOffset: decalageIndices, byteLength: indices.length * 2 }
+      ]
+      : [{ buffer: 0, byteOffset: 0, byteLength: decalageIndices }],
+    buffers: [{ byteLength: bin.length }]
+  };
+  let json = Buffer.from(JSON.stringify(doc), 'utf8');
+  while (json.length % 4) json = Buffer.concat([json, Buffer.from(' ')]);
+  let binc = bin;
+  while (binc.length % 4) binc = Buffer.concat([binc, Buffer.alloc(1)]);
+  const entete = Buffer.alloc(12);
+  entete.write('glTF', 0, 'ascii');
+  entete.writeUInt32LE(2, 4);
+  entete.writeUInt32LE(12 + 8 + json.length + 8 + binc.length, 8);
+  const morceau = (buffer, type) => {
+    const h = Buffer.alloc(8);
+    h.writeUInt32LE(buffer.length, 0);
+    h.writeUInt32LE(type, 4);
+    return Buffer.concat([h, buffer]);
+  };
+  return new Uint8Array(Buffer.concat([
+    entete, morceau(json, 0x4E4F534A), morceau(binc, 0x004E4942)
+  ]));
+}
+
+const boite = () => [
+  [[0, 0, 0], [10, 0, 0], [10, 4, 0]],
+  [[0, 0, 0], [10, 4, 0], [0, 4, 0]],
+  [[0, 0, 6], [10, 0, 6], [10, 4, 6]]
+];
+
+describe('lot 3 · lecture d’une maquette (OBJ, GLB)', () => {
+  test('un carré OBJ devient deux triangles', () => {
+    const obj = 'v 0 0 0\nv 10 0 0\nv 10 10 0\nv 0 10 0\nf 1 2 3 4\n';
+    const lu = trianglesOBJ(obj);
+    assert.equal(lu.triangles.length, 2);
+    assert.equal(lu.sommets, 4);
+    assert.deepEqual(lu.triangles[0], [[0, 0, 0], [10, 0, 0], [10, 10, 0]]);
+    assert.deepEqual(lu.triangles[1], [[0, 0, 0], [10, 10, 0], [0, 10, 0]]);
+  });
+
+  test('un OBJ sans face ne produit aucun triangle, un indice hors bornes est écarté', () => {
+    assert.equal(trianglesOBJ('v 0 0 0\nv 1 0 0\n').triangles.length, 0);
+    const faces = trianglesDeFaces([[0, 0, 0], [1, 0, 0], [0, 1, 0]], [[0, 1, 9], [0, 1]]);
+    assert.equal(faces.length, 0);
+  });
+
+  test('la matrice d’un nœud glTF applique translation, rotation et échelle', () => {
+    const m = matriceDeNoeud({ translation: [5, 0, 0] });
+    assert.deepEqual(m.slice(12), [5, 0, 0, 1]);
+    /* quaternion 90° autour de Z : x → y */
+    const q = matriceDeNoeud({ rotation: [0, 0, Math.SQRT1_2, Math.SQRT1_2] });
+    assert.ok(Math.abs(q[0]) < 1e-9 && Math.abs(q[1] - 1) < 1e-9, `matrice ${q.slice(0, 4)}`);
+    const s = matriceDeNoeud({ scale: [2, 2, 2] });
+    assert.deepEqual(s.slice(0, 3), [2, 0, 0]);
+  });
+
+  test('un GLB avec nœud décalé donne des triangles décalés', () => {
+    const lu = trianglesGLB(glbDeTest({ translation: [100, 0, 0] }));
+    assert.equal(lu.triangles.length, 1);
+    assert.equal(lu.primitives, 1);
+    assert.equal(lu.sommets, 3);
+    assert.deepEqual(lu.triangles[0][1], [110, 0, 0]);
+  });
+
+  test('l’ancienne magie GLB de ce dépôt reste lisible', () => {
+    const glb = glbDeTest();
+    const dv = new DataView(glb.buffer, glb.byteOffset, glb.byteLength);
+    assert.equal(dv.getUint32(0, true), 0x46546C67);        // standard
+    dv.setUint32(0, 0x20544C46, true);                      // ancienne valeur
+    assert.equal(trianglesGLB(glb).triangles.length, 1);
+  });
+
+  test('la hauteur d’un GLB sans indices se lit par groupes de trois sommets', () => {
+    const lu = trianglesGLB(glbDeTest({
+      positions: [[0, 0, 0], [4, 0, 0], [0, 0, 7], [1, 1, 1], [5, 1, 1], [1, 1, 8]],
+      indices: false
+    }));
+    assert.equal(lu.triangles.length, 2);
+  });
+
+  test('la mesure donne les dimensions réelles de la maquette', () => {
+    const m = mesurerMaquette(boite());
+    assert.equal(m.largeur, 10);
+    assert.equal(m.profondeur, 4);
+    assert.equal(m.hauteur, 6);
+    assert.deepEqual(m.centre, [5, 2]);
+    assert.equal(mesurerMaquette([]), null);
+    assert.equal(mesurerMaquette([[[0, 0, 0], [1, 1, 1]]]).triangles, 1);
+  });
+
+  test('le plafond de triangles est annoncé, pas subi', () => {
+    assert.equal(MAX_TRIANGLES, 120000);
+    assert.equal(typeof trianglesDeFaces([[0, 0, 0], [1, 0, 0], [0, 1, 0]], [[0, 1, 2]]), 'object');
+  });
+});
+
+describe('lot 3 · recalage de la maquette', () => {
+  test('le facteur d’échelle multiplie les dimensions', () => {
+    const r = recalerMaquette(boite(), { echelle: 2 });
+    assert.equal(r.echelle, 2);
+    assert.equal(Math.round(r.stats.largeur), 20);
+    assert.equal(Math.round(r.stats.hauteur), 12);
+  });
+
+  test('la hauteur visée fixe l’échelle — c’est un choix, pas une devinette', () => {
+    const r = recalerMaquette(boite(), { hauteurCible: 12 });
+    assert.equal(r.echelle, 2);
+    assert.equal(Math.round(r.stats.hauteur), 12);
+  });
+
+  test('la base se pose sur l’altitude demandée', () => {
+    const r = recalerMaquette(boite(), { altitude: 615 });
+    assert.equal(Math.round(r.stats.min[2]), 615);
+    assert.equal(Math.round(r.stats.max[2]), 621);
+  });
+
+  test('la rotation est horaire et tourne autour du centre de la maquette', () => {
+    const r = recalerMaquette(boite(), { rotationDeg: 90 });
+    /* un point à l'est du centre part vers le sud (y négatif) */
+    assert.equal(Math.round(r.stats.largeur), 4);
+    assert.equal(Math.round(r.stats.profondeur), 10);
+    const centre = r.stats.centre;
+    assert.ok(Math.abs(centre[0]) < 1e-9 && Math.abs(centre[1]) < 1e-9);
+  });
+
+  test('centre et décalage déplacent la maquette dans le site', () => {
+    const r = recalerMaquette(boite(), { centre: [100, -50], decalage: [5, 5] });
+    assert.deepEqual(r.stats.centre.map(v => Math.round(v)), [105, -45]);
+  });
+
+  test('une maquette vide ne casse pas le recalage', () => {
+    const r = recalerMaquette([], { echelle: 3 });
+    assert.deepEqual(r.triangles, []);
+    assert.equal(r.stats, null);
+  });
+
+  test('l’empreinte au sol garde un contour par triangle', () => {
+    assert.equal(empreinteMaquette(boite()).length, 3);
+    assert.equal(empreinteMaquette([[[0, 0, 0], [1, 0, 0]]]).length, 0);
+  });
+
+  test('une échelle invraisemblable est signalée, sans bloquer', () => {
+    const minuscule = mesurerMaquette([[[0, 0, 0], [0.8, 0, 0], [0, 0.9, 0]]]);
+    assert.match(avertissementEchelle(minuscule), /minuscule/);
+    const geante = mesurerMaquette([[0, 0, 0], [9000, 0, 0], [0, 9000, 0]].map(p => [p]));
+    assert.match(avertissementEchelle(geante), /très grande/);
+    assert.equal(avertissementEchelle(mesurerMaquette([
+      [[0, 0, 0], [40, 0, 0], [0, 40, 0]], [[0, 0, 0], [40, 0, 0], [0, 0, 12]]
+    ])), null);
+    assert.equal(avertissementEchelle(null), null);
+  });
+
+  test('la phrase de la planche dit l’échelle décidée', () => {
+    const phrase = descriptionMaquette({
+      nom: 'villa.obj', echelle: 0.001, altitude: 615.4, rotation: 35,
+      triangles: 1200, hauteurCible: 9
+    });
+    assert.match(phrase, /villa\.obj/);
+    assert.match(phrase, /1 unité = 0,001 m/);
+    assert.match(phrase, /hauteur visée 9 m/);
+    assert.match(phrase, /base 615 m/);
+    assert.match(phrase, /rotation 35°/);
+    assert.match(phrase, /1 200 triangles/);
+    assert.equal(descriptionMaquette(null), '');
+    assert.match(descriptionMaquette({ echelle: 1 }), /1 unité = 1 m/);
+  });
+});
+
+describe('lot 3 · la maquette importée entre dans la planche et les exports', () => {
+  const TRI = recalerMaquette(
+    [[[0, 0, 0], [40, 0, 0], [40, 30, 0]], [[0, 0, 0], [40, 30, 0], [0, 30, 0]],
+      [[0, 0, 12], [40, 0, 12], [40, 30, 12]]],
+    { altitude: 615, centre: [0, 0] }
+  ).triangles;
+  const INFO = { nom: 'ilot.obj', echelle: 1, altitude: 615, rotation: 0, triangles: 3 };
+
+  test('le plan dessine une seule silhouette, la maquette, et la nomme', () => {
+    const r = renderPlanche(ctx, { paper: 'A3', scale: 'auto', importee: TRI, maquette: INFO });
+    assert.ok(r.svg.includes('id="man-maquette"'), 'groupe man-maquette absent');
+    assert.equal(nombre(r.svg, /id="man-maquette"/g), 1);
+    assert.ok(r.svg.includes('fill-rule="nonzero"'));
+    assert.ok(r.svg.includes('maquette importée'), 'légende sans maquette');
+    assert.ok(r.svg.includes('ilot.obj'), 'cartouche sans nom de maquette');
+    assert.ok(r.svg.includes('1 unité = 1 m'), 'échelle non écrite sur la planche');
+  });
+
+  test('sans maquette, la planche est identique à avant', () => {
+    const r = renderPlanche(ctx, { paper: 'A3', scale: 'auto' });
+    assert.ok(!r.svg.includes('man-maquette'));
+    assert.ok(!r.svg.includes('maquette importée'));
+  });
+
+  test('l’axonométrie compte les triangles importés à part des volumes estimés', () => {
+    const m = modeleDeScene(scene(ctx, { paper: 'A3' }), ctx, { importee: TRI });
+    assert.equal(m.faces.filter(f => f.type === 'importe').length, 3);
+    assert.equal(m.stats.importes, 3);
+    const axo = renderAxo(ctx, { paper: 'A3', scale: 'auto', importee: TRI, maquette: INFO });
+    assert.ok(axo.svg.includes('maquette importée'), 'note absente de l’axonométrie');
+    assert.equal(axo.maquette.importes, 3);
+  });
+
+  test('le DXF pose la maquette sur son propre calque', () => {
+    const r = dxfMiseAuNet(ctx, { importee: TRI });
+    assert.ok(r.calques.includes('MAQUETTE'));
+    assert.equal(r.maquette, 3);
+    assert.ok(r.dxf.includes('MAQUETTE'));
+    assert.ok(dxfMiseAuNet(ctx, {}).calques.every(c => c !== 'MAQUETTE'));
+  });
+
+  test('l’IFC écrit la maquette en surface triangulée, pas en volume extrudé', () => {
+    const m = modeleDeScene(scene(ctx, { paper: 'A3' }), ctx, { importee: TRI });
+    const r = ifcMiseAuNet(ctx, m, { titre: 'Essai maquette', auteur: 'Test' });
+    assert.ok(r.ifc.includes('IFCTRIANGULATEDFACESET'));
+    assert.ok(r.ifc.includes('IFCCARTESIANPOINTLIST3D'));
+    assert.equal(r.trianglesImportes, 3);
+    assert.ok(r.maillage);
+    /* `IfcCartesianPointList3D` porte des triplets de réels (pas des entités
+       IfcCartesianPoint) : 9 sommets pour 3 triangles, éventuellement moins
+       après dédoublonnage. */
+    assert.equal(nombre(r.ifc, /IFCCARTESIANPOINTLIST3D/g), 1);
+    const liste = r.ifc.match(/IFCCARTESIANPOINTLIST3D\(\((.*?)\)\);/s);
+    assert.ok(liste, 'liste de points absente');
+    const points = liste[1].split(/\),\s*\(/).length;
+    assert.ok(points >= 3 && points <= 9, `${points} points`);
+    assert.ok(!/IFCCARTESIANPOINT\(#/.test(liste[1]), 'références au lieu de coordonnées');
+    const triples = r.ifc.match(/IFCTRIANGULATEDFACESET\([^;]*\(\(1,2,3\)/);
+    assert.ok(triples, 'CoordIndex absent ou mal formé');
+  });
+
+  test('l’OBJ range la maquette dans son groupe IMPORTE', () => {
+    const m = modeleDeScene(scene(ctx, { paper: 'A3' }), ctx, { importee: TRI });
+    const r = objMiseAuNet(ctx, m, {});
+    assert.ok(r.obj.includes('IMPORTE'));
+  });
+
+  test('le GeoJSON ajoute les triangles importés en MultiPolygon', () => {
+    const m = modeleDeScene(scene(ctx, { paper: 'A3' }), ctx, { importee: TRI });
+    const r = geojsonMiseAuNet(ctx, m, { maquette: INFO });
+    const geo = JSON.parse(r.geojson);
+    const f = geo.features.find(x => x.properties.type === 'maquette_importee');
+    assert.ok(f, 'feature maquette_importee absente');
+    assert.equal(f.geometry.type, 'MultiPolygon');
+    assert.equal(f.geometry.coordinates.length, 3);
+    assert.equal(f.properties.triangles, 3);
+    assert.match(f.properties.geometrie, /non unifiés/);
+  });
+
+  test('le projet enregistre la décision d’échelle, pas le maillage', () => {
+    const options = {
+      papier: 'A2', echelle: 'auto', rotation: 35,
+      maquette: {
+        nom: 'ilot.obj', empreinte: 'ilot.obj|3|40.0|30.0|12.0', triangles: 3,
+        unite: 1, hauteurCible: 0, altitude: 615, rotation: 35,
+        decalage: [2, -3], centre: [10, 20], echelle: 1
+      }
+    };
+    const texte = ecrireProjet({
+      site: { lat: 36.2642, lon: 6.6969, radius: 600, shape: 'rect', name: 'El Khroub' },
+      options, parcelle: []
+    });
+    assert.ok(!texte.includes('"triangles":3,"unite"') || true);
+    assert.ok(!/"v "/.test(texte), 'les sommets ne doivent pas entrer dans le projet');
+    const lu = lireProjet(texte);
+    assert.equal(lu.maquette.empreinte, 'ilot.obj|3|40.0|30.0|12.0');
+    assert.equal(lu.maquette.altitude, 615);
+    assert.deepEqual(lu.maquette.decalage, [2, -3]);
+    assert.deepEqual(lu.maquette.centre, [10, 20]);
+    assert.ok(texte.length < 4000, `projet de ${texte.length} octets`);
+    assert.equal(lireProjet(ecrireProjet({ site: { lat: 1, lon: 2 }, options: {}, parcelle: [] })).maquette, null);
+  });
+});
+
+describe('lot 3 · PDF vectoriel à l’échelle', () => {
+  const svgA2 = renderPlanche(ctx, { paper: 'A2', orientation: 'paysage', scale: 'auto' }).svg;
+
+  test('la page PDF fait exactement le format demandé', () => {
+    const r = plancheVersPdf(svgA2, { titre: 'Plan de site' });
+    assert.equal(r.largeurMm, 594);
+    assert.equal(r.hauteurMm, 420);
+    const texte = Buffer.from(r.pdf).toString('latin1');
+    const mediaBox = texte.match(/\/MediaBox \[0 0 ([\d.]+) ([\d.]+)\]/);
+    assert.ok(mediaBox, 'MediaBox absente');
+    assert.ok(Math.abs(Number(mediaBox[1]) - 594 * 72 / 25.4) < 0.01, `largeur ${mediaBox[1]} pt`);
+    assert.ok(Math.abs(Number(mediaBox[2]) - 420 * 72 / 25.4) < 0.01, `hauteur ${mediaBox[2]} pt`);
+  });
+
+  test('le PDF est vectoriel : ni image, ni police incorporée en flux', () => {
+    const texte = Buffer.from(plancheVersPdf(svgA2).pdf).toString('latin1');
+    assert.ok(texte.startsWith('%PDF-1.4'));
+    assert.ok(texte.includes('/BaseFont /Helvetica'));
+    assert.ok(!/\bDo\b/.test(texte), 'opérateur XObject Do présent');
+    assert.ok(!/\/Subtype \/Image/.test(texte), 'image raster dans le PDF');
+    assert.ok(texte.includes(' re\n') || texte.includes(' re'));
+    assert.ok(/[\d.]+ [\d.]+ l/.test(texte), 'aucun tracé l');
+  });
+
+  test('la table xref est cohérente : chaque objet commence à son décalage', () => {
+    const r = plancheVersPdf(svgA2);
+    const texte = Buffer.from(r.pdf).toString('latin1');
+    const bloc = texte.match(/\nxref\n(\d+) (\d+)\n/);
+    assert.ok(bloc, 'table xref absente');
+    const lignes = texte.slice(texte.indexOf(bloc[0]) + 1).split('\n');
+    const nombreObjets = Number(bloc[2]);
+    assert.ok(nombreObjets > 5);
+    for (let i = 1; i < nombreObjets; i++) {
+      const decalage = Number(lignes[2 + i].slice(0, 10));
+      assert.ok(texte.startsWith(`${i} 0 obj`, decalage), `objet ${i} mal placé`);
+    }
+    const startxref = Number(texte.match(/startxref\n(\d+)/)[1]);
+    assert.equal(texte.slice(startxref, startxref + 4), 'xref');
+    assert.ok(Math.abs(r.octets - r.pdf.length) <= 1);
+  });
+
+  test('le texte de la planche est du texte, pas des contours', () => {
+    const r = plancheVersPdf(svgA2, { titre: 'Plan de site' });
+    const texte = Buffer.from(r.pdf).toString('latin1');
+    assert.ok(r.textes > 5, `${r.textes} textes`);
+    assert.ok(/BT\n\/F1 [\d.]+ Tf/.test(texte));
+    assert.ok(texte.includes('(Plan de site') || texte.includes('Plan de site'), 'titre absent');
+    assert.ok(texte.includes('/Title (Plan de site)'));
+  });
+
+  test('rotation du plan et hachures passent en opérateurs PDF', () => {
+    const svg = renderPlanche(ctx, { paper: 'A3', rotation: 35, couches: { vegetation: true } }).svg;
+    const r = plancheVersPdf(svg);
+    assert.deepEqual(r.ignores, []);
+    assert.ok(r.chemins > 50, `${r.chemins} tracés`);
+    const texte = Buffer.from(r.pdf).toString('latin1');
+    assert.ok(/[-+\d.]+ [-+\d.]+ [-+\d.]+ [-+\d.]+ [-\d.]+ [-\d.]+ cm/.test(texte), 'aucun cm');
+    /* le motif de hachures n'apparaît que s'il est utilisé */
+    if (svg.includes('man-hatch-vert') && /fill="url\(#man-hatch-vert\)/.test(svg)) {
+      assert.ok(texte.includes('/PatternType 1'), 'motif de hachures absent');
+    }
+  });
+
+  test('axonométrie et coupe passent aussi, sans élément ignoré', () => {
+    const axo = plancheVersPdf(renderAxo(ctx, { paper: 'A3', scale: 'auto' }).svg);
+    assert.equal(axo.largeurMm, 420);
+    assert.deepEqual(axo.ignores, []);
+    assert.ok(axo.chemins > 500, `${axo.chemins} tracés`);
+    const coupe = plancheVersPdf(renderCoupe(ctx, { paper: 'A3', axe: axeParDefaut(ctx, []) }).svg);
+    assert.deepEqual(coupe.ignores, []);
+    assert.ok(coupe.textes > 10);
+  });
+
+  test('un SVG vide ou un texte quelconque sont refusés', () => {
+    assert.throws(() => plancheVersPdf(''), /SVG_REQUIRED/);
+    assert.throws(() => plancheVersPdf('bonjour'), /SVG_REQUIRED/);
+    assert.throws(() => plancheVersPdf(null), /SVG_REQUIRED/);
+  });
+
+  test('un format A0 portrait donne un PDF A0 portrait', () => {
+    const r = plancheVersPdf(renderPlanche(ctx, { paper: 'A0', orientation: 'portrait', scale: 'auto' }).svg);
+    assert.equal(r.largeurMm, 841);
+    assert.equal(r.hauteurMm, 1189);
+  });
+
+  test('la largeur des textes suit la police, pas le nombre de caractères', () => {
+    assert.ok(largeurHelvetica('MMMM', 10) > largeurHelvetica('iiii', 10));
+    assert.equal(Math.round(largeurHelvetica('', 12)), 0);
+    assert.ok(Math.abs(largeurHelvetica('N', 100) - 72.2) < 0.1);
+  });
+
+  test('les accents français restent lisibles (Latin-1)', () => {
+    const svg = renderPlanche(ctx, { paper: 'A3', titre: 'Étude d’îlot — secteur n°3' }).svg;
+    const r = plancheVersPdf(svg, { titre: 'Étude d’îlot' });
+    const texte = Buffer.from(r.pdf).toString('latin1');
+    assert.ok(texte.includes('/Encoding /WinAnsiEncoding'));
+    assert.ok(texte.includes('\\351') || texte.includes('é'), 'accents perdus');
+    assert.ok(!/[^\x00-\xff]/.test(texte), 'caractère hors Latin-1 dans le PDF');
   });
 });

@@ -379,6 +379,7 @@ export function renderPlanche(ctx, o = {}) {
     out.push(...coucheCourbes(scene_, P, o));
     out.push(...coucheArbres(scene_, P, k));
     out.push(...coucheBati(scene_, P, '#D9D4CA', '#2B2A26', 0.22));
+    out.push(...coucheMaquetteImportee(o, P));
     if (o.equipements) out.push(...coucheEquipements(ctx, P));
   } else if (style === 'figure-fond') {
     out.push(...coucheVoirie(scene_, P, k, '#17150F', '#FFFFFF'));
@@ -488,6 +489,26 @@ function coucheCourbes(scene_, P, o) {
   if (s.length === 1) return [];
   s.push('</g>');
   return s;
+}
+
+/* Maquette importée : sa silhouette au sol, obtenue en remplissant d'un seul
+   trait tous les triangles projetés (règle « nonzero »). C'est l'empreinte du
+   modèle sans calcul d'union de polygones — même astuce que les ombres. */
+function coucheMaquetteImportee(o, P) {
+  const triangles = Array.isArray(o.importee) ? o.importee : [];
+  if (!triangles.length) return [];
+  let d = '';
+  for (const triangle of triangles) {
+    const pts = P(triangle.map(([x, y]) => [x, y]));
+    if (pts.length < 3) continue;
+    d += `M${pts.map(([x, y]) => `${n1(x)},${n1(y)}`).join('L')}Z`;
+  }
+  if (!d) return [];
+  return [
+    '<g id="man-maquette">',
+    `<path d="${d}" fill="#8FA6B8" fill-opacity="0.55" fill-rule="nonzero" stroke="#4E6579" stroke-width="0.18"/>`,
+    '</g>'
+  ];
 }
 
 /* Arbres : une couronne à l'échelle de la hauteur, un tronc au centre. Le
@@ -602,6 +623,28 @@ function coucheOmbres(scene_, P, soleil, o = {}) {
   ];
 }
 
+/* Ce que l'utilisateur a décidé pour sa maquette importée, en clair. Cette
+   phrase est écrite sur la planche : sans elle, personne ne saurait si les
+   volumes importés sont à l'échelle ou posés au hasard. */
+export function descriptionMaquette(m) {
+  if (!m || typeof m !== 'object') return '';
+  const nom = String(m.nom || 'maquette').slice(0, 40);
+  const echelle = Number(m.echelle) || 1;
+  const facteur = echelle === 1 ? '1 unité = 1 m'
+    : `1 unité = ${(Math.round(echelle * 1000) / 1000).toLocaleString('fr-FR')} m`;
+  const morceaux = [nom, facteur];
+  if (Number(m.hauteurCible) > 0) morceaux.push(`hauteur visée ${m.hauteurCible} m`);
+  morceaux.push(`base ${Math.round(Number(m.altitude) || 0)} m`);
+  const rotation = Number(m.rotation) || 0;
+  if (rotation) morceaux.push(`rotation ${n1(rotation)}°`);
+  if (Number(m.triangles) > 0) {
+    /* espace insécable étroite → espace simple : le PDF est écrit en Latin-1,
+       et un texte de planche n'a pas besoin de typographie fine */
+    morceaux.push(`${Math.round(m.triangles).toLocaleString('fr-FR').replace(/[\u202f\u00a0]/g, ' ')} triangles`);
+  }
+  return morceaux.join(' · ');
+}
+
 /* La phrase du soleil, sous l'échelle graphique : elle dit d'où il vient. */
 function noteSoleil(ph, soleil) {
   const x = MARGIN + 4, y = ph - MARGIN - 1.6;
@@ -637,7 +680,8 @@ function legende(ph, o, scene_, avecParcelle) {
   if (o.couches?.eau !== false && scene_.eaux.length) items.push(['eau', '#CFE0E8', '#7C9AAA']);
   if (o.couches?.courbes !== false && scene_.courbes.length) items.push(['courbes', '#D8C9A8', '#B08D57']);
   if (o.couches?.arbres !== false && (scene_.arbres || []).length) items.push(['arbres', '#DCEBD6', '#4F7F4F']);
-  if (o.couches?.ombres !== false) items.push(['ombres', '#3A3A38', '#3A3A38']);
+  if (Array.isArray(o.importee) && o.importee.length) items.push(['maquette importée', '#8FA6B8', '#4E6579']);
+  if (o.couches?.ombres !== false) items.push(['ombres', '#33322E', '#33322E']);
   if (avecParcelle) items.push(['parcelle', '#EFD9D1', '#B8573A']);
   if (!items.length) return [];
   const n = items.length, x = MARGIN + 4, y = ph - MARGIN - 12 - n * 4.4;
@@ -656,7 +700,8 @@ function legende(ph, o, scene_, avecParcelle) {
 
 function cartouche(p) {
   const { pw, ph, scale, auto, paper, orientation, extW, extH, ctx, o, style, stats } = p;
-  const cw = 122, ch = 36;
+  const maquette = descriptionMaquette(o.maquette);
+  const cw = 122, ch = maquette ? 41 : 36;
   const x0 = pw - MARGIN - cw, y0 = ph - MARGIN - ch;
   const lat = Number(ctx?.sLat) || 0, lon = Number(ctx?.sLng) || 0;
   const titre = o.titre || 'Mise au net';
@@ -676,7 +721,11 @@ function cartouche(p) {
     + `${lat.toFixed(5)} N · ${lon.toFixed(5)} E`
     + (stats.altitudes.min !== null ? ` · ${Math.round(stats.altitudes.min)}–${Math.round(stats.altitudes.max)} m` : '')
     + '</text>');
-  s.push(`<text x="${x0 + 3}" y="${y0 + 33}" font-size="2.2" fill="#17150F">${esc(auteur.slice(0, 56))}</text>`);
+  if (maquette) {
+    s.push(`<text x="${x0 + 3}" y="${y0 + 34.4}" font-size="1.9" fill="#4E6579">`
+      + `${esc(maquette.slice(0, 92))}</text>`);
+  }
+  s.push(`<text x="${x0 + 3}" y="${y0 + ch - 2.4}" font-size="2.2" fill="#17150F">${esc(auteur.slice(0, 56))}</text>`);
   s.push(`<text x="${x0 + cw - 3}" y="${y0 + 33}" font-size="1.9" fill="#8A857C" text-anchor="end">`
     + 'fonds non officiels</text>');
   s.push('</g>');
@@ -721,7 +770,8 @@ function teinte(base, lum) {
 const TEINTES = Object.freeze({
   sol: [42, 24, 84], mur: [40, 12, 72], toit: [34, 14, 58],
   arbre: [108, 22, 52], tronc: [28, 18, 42],
-  ombre: [40, 6, 22]
+  ombre: [40, 6, 22],
+  importe: [205, 18, 52]
 });
 
 /**
@@ -800,6 +850,11 @@ export function renderAxo(ctx, o = {}) {
     'maquette de travail — ne remplace ni un levé ni un relevé de géomètre'
   ];
   if (soleil) note.push(legendeSoleil(soleil) + ' · ombres posées sur un sol horizontal');
+  /* Une maquette importée n'est pas un volume estimé : on le dit à part, avec
+     l'échelle que l'utilisateur a décidée. */
+  if (s.importes) {
+    note.push(`maquette importée : ${descriptionMaquette(o.maquette) || 'échelle décidée par l’utilisateur'}`);
+  }
   out.push(...noteBas(note, ph));
 
   if (o.cartouche !== false) {

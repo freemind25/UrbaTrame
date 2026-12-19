@@ -276,7 +276,25 @@ export function ecrireProjet({ site, options, parcelle }) {
         : null,
       titre: options?.titre || '', lieu: options?.lieu || '',
       auteur: options?.auteur || '', groupe: options?.groupe || '',
-      axe: Array.isArray(options?.axe) ? options.axe : []
+      axe: Array.isArray(options?.axe) ? options.axe : [],
+      /* Maquette importée (OBJ/GLB) : on enregistre **la décision**, pas le
+         maillage. Tutor3D de 8 Mo dans un projet JSON serait ingérable, et la
+         géométrie reste dans le fichier d'origine. Au réimport du même
+         fichier (même empreinte), ces réglages se réappliquent tels quels. */
+      maquette: options?.maquette && typeof options.maquette === 'object'
+        ? {
+          nom: String(options.maquette.nom || ''),
+          empreinte: String(options.maquette.empreinte || ''),
+          triangles: Number(options.maquette.triangles) || 0,
+          unite: Number(options.maquette.unite) || 1,
+          hauteurCible: Number(options.maquette.hauteurCible) || 0,
+          altitude: Number(options.maquette.altitude) || 0,
+          rotation: Number(options.maquette.rotation) || 0,
+          decalage: [Number(options.maquette.decalage?.[0]) || 0, Number(options.maquette.decalage?.[1]) || 0],
+          centre: [Number(options.maquette.centre?.[0]) || 0, Number(options.maquette.centre?.[1]) || 0],
+          echelle: Number(options.maquette.echelle) || 1
+        }
+        : null
     },
     parcelle: (parcelle || []).map(([x, y]) => [arrondi(x, 1), arrondi(y, 1)])
   }, null, 2);
@@ -296,6 +314,8 @@ export function lireProjet(texte) {
       shape: formeSauvee(s.forme), name: String(s.nom || 'Projet importé')
     },
     options: d.options || {},
+    maquette: d.options?.maquette && typeof d.options.maquette === 'object'
+      ? d.options.maquette : null,
     parcelle: (Array.isArray(d.parcelle) ? d.parcelle : [])
       .filter(p => Array.isArray(p) && estNombre(p[0]) && estNombre(p[1]))
   };

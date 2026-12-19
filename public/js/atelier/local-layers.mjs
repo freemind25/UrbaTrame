@@ -575,7 +575,11 @@ export function parseObjText(text, { fileName = 'modele.obj' } = {}) {
 export function parseGlb(u8) {
   if (!(u8 instanceof Uint8Array) || u8.length < 12) fail('INVALID_GLB');
   const dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
-  if (dv.getUint32(0, true) !== 0x20544C46) fail('INVALID_GLB');           // 'glTF'
+  /* 0x46546C67 : « glTF » en little-endian, la valeur du standard (Blender,
+     three.js, exportateurs Revit). 0x20544C46 : l'ancienne valeur écrite par
+     `glb-writer.mjs` de ce dépôt — on continue de lire ces fichiers-là. */
+  const magie = dv.getUint32(0, true);
+  if (magie !== 0x46546C67 && magie !== 0x20544C46) fail('INVALID_GLB');
   const version = dv.getUint32(4, true);
   if (version !== 2) fail('INVALID_GLB');
   const total = dv.getUint32(8, true);

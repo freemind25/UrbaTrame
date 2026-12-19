@@ -171,6 +171,72 @@ du Jardin du Luxembourg (Paris, 840 arbres tagués) donne 1 535 sujets avec les
 rangées, 1 583 couronnes sur la planche, 7 675 faces de couronne en
 axonométrie et `g ARBRES` dans l'OBJ.
 
+## La maquette du projet, importée
+
+Une maquette faite ailleurs — SketchUp, Rhino, Blender, un Revit exporté en
+glTF — se pose **dans** le site : bouton *Importer le fichier* avec un `.obj`
+ou un `.glb`, ou le bloc **Maquette du projet** de l'étape 2.
+
+**L'échelle est décidée, jamais devinée.** Un maillage n'a pas d'unité : le même
+fichier peut être en mètres, en millimètres ou en pieds. La page ne cherche donc
+pas à la déduire ; elle propose deux façons de la fixer, et écrit le résultat
+sur la planche :
+
+| Champ | Effet |
+|---|---|
+| **1 unité du fichier = X m** | facteur d'échelle absolu (`0,001` pour un export en mm) |
+| **hauteur visée (m)** | l'échelle est calculée pour que la hauteur du modèle atteigne cette valeur — le seul repère comparable à un bâtiment réel |
+| **altitude de la base** | la base du maillage se pose sur cette altitude (celle du centre du site par défaut) |
+| **rotation** | degrés, sens horaire, autour de la verticale |
+| **centre X / Y, décalage X / Y** | position dans le repère local du site (centre du site à 0, 0) |
+
+Quand les deux premiers champs sont remplis, **la hauteur visée gagne** : c'est
+le choix explicite, et la planche écrit lequel des deux a servi
+(`1 unité = 1 m` ou `1 unité = 0,5 m · hauteur visée 12 m`).
+
+Le recalage s'applique en trois temps, dans `maquette-importee.mjs` : le modèle
+est **ramené à son centre**, **tourné**, **mis à l'échelle**, puis **posé** sur
+l'altitude — dans cet ordre, ce qui évite qu'une rotation déplace la base.
+La rotation du plan (voir plus haut) s'ajoute ensuite par-dessus, comme pour
+toutes les autres couches : la maquette n'a pas de nord à elle.
+
+**Lecture des fichiers.** L'OBJ et le GLB passent par les lecteurs d'Altiplan
+(`parseObjText`, `parseGlb`), complétés ici par un lecteur glTF 2.0 qui **suit
+la hiérarchie des nœuds** (matrices, quaternions, échelles) et les accessors
+indexés — le lecteur d'Altiplan ne lit que le premier maillage, sans
+transformation, ce qui suffit pour un aperçu mais pas pour un recalage.
+Les faces polygonales (quads des exportateurs) sont triangulées en éventail ;
+les primitives qui ne sont pas des triangles sont ignorées. Plafond :
+**120 000 triangles**.
+
+**Ce que la maquette devient** — elle est une couche du projet, pas un dessin
+collé :
+
+- **plan** : sa silhouette au sol, en un seul tracé rempli (règle « nonzero »,
+  la même astuce que les ombres), remplissage bleu-gris, entrée « maquette
+  importée » dans la légende ;
+- **axonométrie** : ses triangles, teintés à part (`TEINTES.importe`), avec une
+  note de bas de planche qui redit l'échelle décidée ;
+- **cartouche** : une ligne `ilot.obj · 1 unité = 1 m · base 619 m · 24 triangles` ;
+- **DXF** : un contour par triangle sur le calque `MAQUETTE` ;
+- **OBJ** : groupe `IMPORTE` ; **STL** : ses facettes ; **IFC 4** : une seule
+  `IFCBUILDINGELEMENTPROXY` portant une `IFCTRIANGULATEDFACESET` (sommets
+  dédoublonnés) — c'est ce qu'est un maillage, pas une extrusion ;
+- **GeoJSON** : une entité `maquette_importee` en `MultiPolygon`, dont les
+  propriétés précisent « triangles projetés au sol, non unifiés » ;
+- **projet `.json`** : la **décision**, pas le maillage — nom, empreinte
+  (nom + nombre de triangles + dimensions), unité, hauteur visée, altitude,
+  rotation, décalages. Au réimport du **même fichier**, les réglages se
+  réappliquent et le panneau dit « maquette reconnue ».
+
+**Le défaut trouvé au passage, et corrigé** : `parseGlb` et `glb-writer.mjs`
+utilisaient `0x20544C46` comme magie d'en-tête — les octets `FLT `, et non
+`glTF`. Les fichiers produits par ce dépôt étaient donc relus ici mais
+**refusés par Blender, three.js et tout autre lecteur glTF**, et aucun GLB
+standard n'entrait. L'écriture utilise désormais `0x46546C67` (la valeur du
+standard) et la lecture **accepte les deux**, pour ne pas abandonner les
+fichiers déjà exportés.
+
 ## Les vues
 
 | Vue | Ce qui est dessiné | Comment c'est calculé |
@@ -194,19 +260,48 @@ Les hauteurs manquantes prennent **la médiane des hauteurs connues du site**
 (bornée à 3–30 m, 9 m s'il n'y en a aucune) et sont comptées comme estimées :
 la planche écrit « 140/1036 hauteurs renseignées · les autres prises à 15,5 m ».
 
+## Le PDF vectoriel à l'échelle
+
+Le bouton **PDF vectoriel (1 : N)** n'imprime pas la page : il **réécrit la
+planche en PDF**. `planche.mjs` dessine déjà en millimètres papier (`width`
+= `594mm`, `viewBox` 594 × 420) ; `pdf.mjs` relit ce SVG et le traduit en
+opérateurs PDF, 1 unité = 1 mm = 72/25,4 pt. Un A2 sort donc à **594 × 420 mm
+exacts** dans Acrobat, et non à la taille de la fenêtre du navigateur.
+
+- **vectoriel** : chemins (`m`, `l`, `c` pour les cercles, `re` pour les
+  rectangles), textes en Helvetica Base-14 (WinAnsi, donc les accents
+  français), motifs de hachures en *tiling patterns* PDF. Aucune image, aucun
+  raster, aucune bibliothèque externe.
+- **un seul fichier, une seule page**, au format choisi (A4 → A0, portrait ou
+  paysage), rotation du plan comprise.
+- **ce qui est refusé plutôt que dessiné de travers** : le traducteur ne prend
+  que le sous-ensemble SVG que la planche émet (path M/L/Z, circle, rect, text,
+  `g` avec `rotate`/`translate`/`scale`, `clip-path`, `pattern`). Tout élément
+  inconnu est compté et **listé dans le message d'export** — jamais ignoré en
+  silence.
+- **ce qu'il n'est pas** : ni une impression navigateur (« Imprimer / PDF »,
+  qui dépend du pilote et du zoom), ni un PDF avec polices incorporées (les
+  Base-14 sont supposées présentes dans le lecteur — elles le sont partout), ni
+  un PDF/X prêt pour l'imprimeur.
+
+Mesures relevées sur l'exemple d'El Khroub : plan A2 paysage → 594 × 420 mm,
+1 331 tracés, 16 textes, 707 Ko ; axonométrie A2 → 13 223 tracés, 1,6 Mo ;
+coupe A3 → 42 tracés, 37 textes, 14 Ko.
+
 ## Les exports
 
 | Format | Contenu | À ouvrir dans |
 |---|---|---|
-| **DXF R12** | planche en mètres, calques BATI / VOIRIE / EAU / VERT / COURBES / EMPRISE / ARBRES / PARCELLE — **au nord**, sans rotation de mise en page | AutoCAD, QCAD, ArchiCAD, Illustrator |
+| **DXF R12** | planche en mètres, calques BATI / VOIRIE / EAU / VERT / COURBES / EMPRISE / ARBRES / PARCELLE / **MAQUETTE** — **au nord**, sans rotation de mise en page | AutoCAD, QCAD, ArchiCAD, Illustrator |
 | **DXF de coupe** | profil TERRAIN, bâti BATI, axe AXE, altitudes en TEXTE | idem |
+| **PDF vectoriel** | planche entière, **une page au format exact** (A4 → A0), tracés et textes vectoriels, échelle 1 : N réelle | Acrobat, Illustrator, Inkscape, viewers | 
 | **SVG** | planche vectorielle en mm | Illustrator, Inkscape, Affinity |
 | **PNG** | 300 dpi sur la largeur de la planche (4 961 × 3 510 px pour un A3) | partout |
-| **OBJ** | maillage texte, groupes BATI / TOIT / TERRAIN / ARBRES / ARBRE_TRONC, altitudes absolues en mètres | **Rhino**, Blender, SketchUp, Cinema 4D, ArchiCAD |
+| **OBJ** | maillage texte, groupes BATI / TOIT / TERRAIN / ARBRES / ARBRE_TRONC / **IMPORTE**, altitudes absolues en mètres | **Rhino**, Blender, SketchUp, Cinema 4D, ArchiCAD |
 | **STL** | facettes triangulaires, normales calculées | impression 3D, contrôle de volume |
-| **IFC 4** | `IFCPROJECT` / `IFCSITE` géoréférencé / `IFCBUILDING` / `IFCBUILDINGSTOREY`, une `IFCBUILDINGELEMENTPROXY` extrudée par bâtiment, unités SI | Revit, ArchiCAD, Allplan, BIMvision, IfcOpenShell |
-| **GeoJSON** | bâti (hauteur, altitude, surface), parcelle, emprise, en WGS84 | QGIS, ArcGIS, cadastre |
-| **Projet `.json`** | site, réglages, axe, parcelle | la Mise au net elle-même (import) |
+| **IFC 4** | `IFCPROJECT` / `IFCSITE` géoréférencé / `IFCBUILDING` / `IFCBUILDINGSTOREY`, une `IFCBUILDINGELEMENTPROXY` extrudée par bâtiment — plus, si une maquette est importée, une `IFCBUILDINGELEMENTPROXY` tessellée (`IFCTRIANGULATEDFACESET`), unités SI | Revit, ArchiCAD, Allplan, BIMvision, IfcOpenShell |
+| **GeoJSON** | bâti (hauteur, altitude, surface), parcelle, emprise, maquette importée, en WGS84 | QGIS, ArcGIS, cadastre |
+| **Projet `.json`** | site, réglages, axe, parcelle, **réglages de la maquette importée** (décision d'échelle, pas le maillage) | la Mise au net elle-même (import) |
 
 **Rhino** : il n'existe pas de format `.3dm` documenté en écriture ; Rhino
 importe nativement l'OBJ (et le STL, et l'IFC), ce qui couvre maquette, rendu et
@@ -217,6 +312,15 @@ importe nativement l'OBJ (et le STL, et l'IFC), ce qui couvre maquette, rendu et
 - l'IFC de l'exemple (1 036 constructions, 756 Ko) **passe le validateur
   IfcOpenShell 0.9.0 sans un seul message** ; 60 géométries sur 60 ont pu être
   reconstruites, site géoréférencé à 36°15′51″ N / 6°41′49″ E ;
+- l'IFC **avec la maquette importée** (1 037 constructions dont une proxy
+  tessellée, 757 Ko) passe lui aussi le validateur avec **0 message**, et
+  **1 037 géométries sur 1 037** sont reconstruites ; la liste de points contient
+  des triplets de réels (et non des références `IfcCartesianPoint`, que le
+  validateur refusait) ;
+- le **PDF** A2 de la planche se relit avec `pypdf` (1 page, MediaBox
+  1 683,78 × 1 190,55 pt = **594 × 420 mm**), sa table xref est cohérente objet
+  par objet, et son rendu `pdfium` montre le plan, les ombres et la maquette
+  sans perte par rapport au SVG ;
 - l'OBJ a 28 075 sommets et 6 831 faces, **tous les indices de face dans les
   bornes** ; le STL compte 14 413 facettes avec `solid`/`endsolid` ;
 - le GeoJSON se relit comme JSON et toutes ses coordonnées sont dans les bornes
@@ -239,6 +343,9 @@ importe nativement l'OBJ (et le STL, et l'IFC), ce qui couvre maquette, rendu et
 | **exports OBJ / STL / IFC 4 / GeoJSON** | `public/js/mise-au-net/export-cao.mjs` — nouveau |
 | **répertoire de localités, carte, import** | `public/js/mise-au-net/site.mjs` — nouveau |
 | **parcelle cotée, échelle papier automatique** | `planche.mjs` + `export-dxf.mjs` — nouveau |
+| lecture OBJ et GLB (sommets, faces) | `public/js/atelier/local-layers.mjs` (`parseObjText`, `parseGlb`) |
+| **recalage et empreinte d'une maquette importée** | `public/js/mise-au-net/maquette-importee.mjs` — nouveau |
+| **traduction de la planche en PDF vectoriel** | `public/js/mise-au-net/pdf.mjs` — nouveau |
 
 Aucune de ces briques ne redessine ce qui existait : la coupe vient de la même
 fonction que celle d'Altiplan, le DXF de la même écriture, les courbes du même
@@ -252,13 +359,15 @@ noyau.
 - `public/js/mise-au-net/export-cao.mjs` — OBJ, STL, IFC 4, GeoJSON, DXF de coupe ;
 - `public/js/mise-au-net/export-dxf.mjs` — DXF de la planche ;
 - `public/js/mise-au-net/site.mjs` — localités, carte, lecture des fichiers ;
+- `public/js/mise-au-net/maquette-importee.mjs` — lecture OBJ/GLB, recalage, empreinte d'une maquette importée ;
+- `public/js/mise-au-net/pdf.mjs` — traduction de la planche SVG en PDF vectoriel à l'échelle ;
 - `public/js/mise-au-net/page.mjs` — câblage de l'interface ;
 - `public/data/communes-dz.json` (374 Ko), `public/data/carte-algerie.json` (15 Ko) — ressources locales ;
-- `test/mise-au-net.test.mjs` — 46 tests hors ligne (planche, vues, maquette, exports, import).
+- `test/mise-au-net.test.mjs` — 125 tests hors ligne (planche, vues, maquette, exports, import, maquette importée, PDF).
 
 ```bash
 node --test test/mise-au-net.test.mjs
-npm test          # suite complète : 1 057 tests
+npm test          # suite complète : 1 136 tests
 ```
 
 ## Limites, écrites sur la planche
@@ -287,6 +396,15 @@ npm test          # suite complète : 1 057 tests
   portée est un peu trop courte en aval, un peu trop longue en amont. Elles
   restent une étude d'ensoleillement indicative, pas un calcul d'ombres de
   masques (arbres et relief ne font pas d'ombre aux bâtiments).
+- **Une maquette importée n'est pas géoréférencée** : son échelle et sa position
+  sont celles que l'utilisateur a décidées, et la planche écrit lesquelles. Rien
+  ne la cale sur une parcelle réelle. Les entrées **IFC et `.3dm` ne sont pas
+  acceptées** (un IFC est un modèle BIM, pas un maillage) ; le glTF **texte**
+  (`.gltf`) non plus — il faut un `.glb`. Un maillage importé reste un maillage :
+  ni pièces, ni murs, ni matériaux.
+- Le **PDF** est du PDF 1.4 avec les polices Base-14 (Helvetica) et l'encodage
+  Latin-1 : tout le français passe, mais ni les alphabets non latins ni une
+  police de la charte du projet. Ce n'est pas un PDF/X pour imprimeur.
 - L'**axonométrie** est un dessin vectoriel calculé côté navigateur : mille
   bâtiments donnent un SVG d'environ 700 Ko, ce qui reste fluide à l'écran mais
   pèse sur une impression directe ; le PNG est alors plus léger.

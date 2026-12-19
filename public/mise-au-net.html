@@ -4,10 +4,10 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Mise au net — planche à l'échelle · UrbaTrame</title>
-<meta name="description" content="Mise au net : choisir le lieu, importer un dessin, composer la planche à l'échelle (plan, axonométrie, coupe) et exporter en DXF, SVG, PNG, OBJ, STL, IFC et GeoJSON.">
+<meta name="description" content="Mise au net : choisir le lieu, importer un dessin, composer la planche à l'échelle (plan, axonométrie, coupe) et exporter en DXF, PDF vectoriel, SVG, PNG, OBJ, STL, IFC et GeoJSON.">
 <link rel="icon" href="/favicon.svg">
 <link rel="stylesheet" href="/tokens.css?v=20261108bot1">
-<link rel="stylesheet" href="/mise-au-net.css?v=20261126man3">
+<link rel="stylesheet" href="/mise-au-net.css?v=20261126man6">
 </head>
 <body>
 <header class="man-top">
@@ -77,11 +77,41 @@
       <p class="man-hint">Reprenez un dessin déjà commencé : parcelle relevée sur QGIS, contour
         dessiné sur une image géoréférencée, projet enregistré ici, ou extrait d’Altiplan.</p>
       <label class="man-field">Fichier
-        <input id="man-import-file" type="file" accept=".json,.geojson,.txt,application/json,application/geo+json">
+        <input id="man-import-file" type="file"
+          accept=".json,.geojson,.txt,.obj,.glb,application/json,application/geo+json">
       </label>
       <button id="man-import" class="man-btn">Importer le fichier</button>
       <p id="man-import-state" class="man-state" role="status" aria-live="polite">
-        GeoJSON (parcelle ou centre) · projet Mise au net · extrait Altiplan.</p>
+        GeoJSON (parcelle ou centre) · projet Mise au net · extrait Altiplan ·
+        maquette OBJ ou GLB.</p>
+
+      <details id="man-maquette" class="man-sub">
+        <summary>Maquette du projet (OBJ, GLB)</summary>
+        <p class="man-hint">Un maillage fait ailleurs — SketchUp, Rhino, Blender, Revit exporté
+          en glTF — que l’on pose <em>dans</em> le site. L’échelle n’est pas devinée : elle est
+          décidée ici, et la planche écrit laquelle. Ni IFC ni <code>.3dm</code> en entrée.</p>
+        <div id="man-maquette-outils" hidden>
+          <div class="man-grid2">
+            <label class="man-field">1 unité du fichier =
+              <input id="man-mq-unite" type="number" step="any" min="0.000001" value="1"> m</label>
+            <label class="man-field">hauteur visée (m, facultatif)
+              <input id="man-mq-hauteur" type="number" step="any" min="0" value="0"></label>
+            <label class="man-field">altitude de la base (m)
+              <input id="man-mq-alt" type="number" step="any" value="0"></label>
+            <label class="man-field">rotation autour de la verticale (°)
+              <input id="man-mq-rot" type="number" step="any" value="0"></label>
+            <label class="man-field">décalage X (m) <input id="man-mq-dx" type="number" step="any" value="0"></label>
+            <label class="man-field">décalage Y (m) <input id="man-mq-dy" type="number" step="any" value="0"></label>
+            <label class="man-field">centre X dans le site (m) <input id="man-mq-cx" type="number" step="any" value="0"></label>
+            <label class="man-field">centre Y dans le site (m) <input id="man-mq-cy" type="number" step="any" value="0"></label>
+          </div>
+          <div class="man-btns2">
+            <button id="man-mq-apply" class="man-btn">Recaler</button>
+            <button id="man-mq-remove" class="man-btn">Retirer la maquette</button>
+          </div>
+        </div>
+        <p id="man-mq-state" class="man-state" role="status" aria-live="polite"></p>
+      </details>
     </section>
 
     <section class="man-panel">
@@ -256,6 +286,7 @@
       <div class="man-exports">
         <button id="man-dxf" class="man-btn" disabled>DXF (CAO)</button>
         <button id="man-svg" class="man-btn" disabled>SVG</button>
+        <button id="man-pdf" class="man-btn" disabled>PDF vectoriel (1 : N)</button>
         <button id="man-png" class="man-btn" disabled>PNG 300 dpi</button>
         <button id="man-print" class="man-btn" disabled>Imprimer / PDF</button>
       </div>
@@ -278,7 +309,9 @@
         <button id="man-projet" class="man-btn" disabled>Projet .json</button>
       </div>
 
-      <p class="man-hint">DXF R12 en mètres, calques séparés : AutoCAD, QCAD, ArchiCAD, Illustrator.
+      <p class="man-hint">PDF vectoriel : la planche entière en un seul fichier au format exact
+        (A4 → A0), tracés et textes vectoriels, échelle 1 : N réelle — ce n’est pas une impression
+        de page web. DXF R12 en mètres, calques séparés : AutoCAD, QCAD, ArchiCAD, Illustrator.
         OBJ et STL : maquette texturée par calque, altitudes absolues. IFC 4 : un site géoréférencé,
         un niveau, une construction extrudée par bâtiment — Revit, ArchiCAD, BIMvision, IfcOpenShell.
         GeoJSON : bâti, parcelle et emprise en WGS84.</p>
@@ -306,6 +339,6 @@
 <div id="man-toast" class="man-toast" role="status" aria-live="polite"></div>
 
 <script src="/js/atelier/engine.js?v=20261108bot1"></script>
-<script type="module" src="/js/mise-au-net/page.mjs?v=20261126man5"></script>
+<script type="module" src="/js/mise-au-net/page.mjs?v=20261126man6"></script>
 </body>
 </html>

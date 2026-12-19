@@ -15,11 +15,15 @@ import { normaliser } from '../atelier/osm-data.mjs';
 import {
   renderPlanche, scene, axeParDefaut, STYLES, MARGIN, formatPapier,
   demiEmprise, dimensionsEmprise, altitudeCentre, formeEmprise,
-  pointPapierVersLocal, rotationPlan
+  pointPapierVersLocal, rotationPlan, descriptionMaquette
 } from './planche.mjs';
 import { soleilDeSite, legendeSoleil } from './soleil.mjs';
 import { modeleDeScene } from './modele3d.mjs';
 import { dxfMiseAuNet } from './export-dxf.mjs';
+import {
+  trianglesOBJ, trianglesGLB, mesurerMaquette, recalerMaquette, avertissementEchelle
+} from './maquette-importee.mjs';
+import { plancheVersPdf } from './pdf.mjs';
 import {
   objMiseAuNet, stlMiseAuNet, ifcMiseAuNet, geojsonMiseAuNet, dxfCoupeMiseAuNet
 } from './export-cao.mjs';
@@ -70,7 +74,15 @@ const etat = {
   lieux: null,
   carte: null,
   maquette: null,
-  maquettePour: null
+  maquettePour: null,
+  /* maquette du projet importée : les triangles du fichier, ceux qui sont
+     posés dans le site, et la décision d'échelle qui les relie */
+  importeeBrute: null,
+  importeeNom: '',
+  importeeEmpreinte: '',
+  importee: [],
+  maquetteInfo: null,
+  projetMaquette: null
 };
 
 /* ─────────────────────────── utilitaires ─────────────────────────── */
@@ -87,6 +99,7 @@ const statut = message => { $('#man-status').textContent = message; };
 const etatSite = message => { $('#man-site-state').textContent = message; };
 const etatExport = message => { $('#man-export-state').textContent = message; };
 const etatImport = message => { $('#man-import-state').textContent = message; };
+const etatMaquette = message => { const t = $('#man-mq-state'); if (t) t.textContent = message; };
 
 function telecharger(contenu, nom, type) {
   const url = URL.createObjectURL(new Blob([contenu], { type: `${type};charset=utf-8` }));
@@ -385,6 +398,14 @@ async function importerFichier() {
   }
   etatImport(`Lecture de ${fichier.name}…`);
 
+  /* 0. maquette du projet : c'est un maillage, pas un projet — on la reconnaît
+     à son extension avant d'essayer d'y lire du JSON. */
+  if (/\.(obj|glb)$/i.test(fichier.name)) { await importerMaquette(fichier); return; }
+  if (/\.gltf$/i.test(fichier.name)) {
+    etatImport('glTF texte (.gltf) non pris en charge : exportez en .glb depuis votre modeleur.');
+    return;
+  }
+
   /* 1. projet Mise au net */
   const projet = lireProjet(texte);
   if (projet.ok) {
@@ -447,6 +468,142 @@ async function importerFichier() {
   toast('Import terminé');
 }
 
+/* ─────────────────── maquette du projet (OBJ, GLB) ─────────────────── */
+
+const CHAMPS_MQ = ['#man-mq-unite', '#man-mq-hauteur', '#man-mq-alt',
+  '#man-mq-rot', '#man-mq-dx', '#man-mq-dy', '#man-mq-cx', '#man-mq-cy'];
+
+const nombreDuChamp = (selecteur, defaut = 0) => {
+  const v = Number($(selecteur)?.value);
+  return Number.isFinite(v) ? v : defaut;
+};
+
+function reglagesMaquette() {
+  return {
+    unite: nombreDuChamp('#man-mq-unite', 1) || 1,
+    hauteurCible: nombreDuChamp('#man-mq-hauteur', 0),
+    altitude: nombreDuChamp('#man-mq-alt', 0),
+    rotation: nombreDuChamp('#man-mq-rot', 0),
+    decalage: [nombreDuChamp('#man-mq-dx', 0), nombreDuChamp('#man-mq-dy', 0)],
+    centre: [nombreDuChamp('#man-mq-cx', 0), nombreDuChamp('#man-mq-cy', 0)]
+  };
+}
+
+function remplirChampsMaquette(m) {
+  if (!m) return;
+  const poser = (selecteur, valeur) => { const el = $(selecteur); if (el) el.value = String(valeur); };
+  poser('#man-mq-unite', Number(m.unite) || 1);
+  poser('#man-mq-hauteur', Number(m.hauteurCible) || 0);
+  poser('#man-mq-alt', Number(m.altitude) || 0);
+  poser('#man-mq-rot', Number(m.rotation) || 0);
+  poser('#man-mq-dx', Number(m.decalage?.[0]) || 0);
+  poser('#man-mq-dy', Number(m.decalage?.[1]) || 0);
+  poser('#man-mq-cx', Number(m.centre?.[0]) || 0);
+  poser('#man-mq-cy', Number(m.centre?.[1]) || 0);
+}
+
+/* Empreinte d'un fichier : nom, nombre de triangles, dimensions mesurées. Elle
+   sert à reconnaître « la même maquette » au réimport, donc à réappliquer les
+   réglages enregistrés dans le projet — sans stocker le maillage dans le JSON. */
+function empreinteDe(nom, triangles) {
+  const m = mesurerMaquette(triangles);
+  if (!m) return nom;
+  return [nom, triangles.length, m.largeur.toFixed(1), m.profondeur.toFixed(1), m.hauteur.toFixed(1)].join('|');
+}
+
+async function importerMaquette(fichier) {
+  let lu;
+  try {
+    lu = /\.glb$/i.test(fichier.name)
+      ? trianglesGLB(await fichier.arrayBuffer(), { fileName: fichier.name })
+      : trianglesOBJ(await fichier.text(), { fileName: fichier.name });
+  } catch (error) {
+    etatImport(`Maquette illisible : ${error.message}`);
+    return;
+  }
+  if (!lu || !lu.triangles?.length) {
+    etatImport('Maquette sans triangle exploitable : maillage vide, ou faces seulement (OBJ de points).');
+    return;
+  }
+  etat.importeeBrute = lu.triangles;
+  etat.importeeNom = fichier.name;
+  const empreinte = empreinteDe(fichier.name, lu.triangles);
+  etat.importeeEmpreinte = empreinte;
+  const memo = etat.projetMaquette && etat.projetMaquette.empreinte === empreinte
+    ? etat.projetMaquette : null;
+  $('#man-maquette-outils').hidden = false;
+  const boite = $('#man-maquette');
+  if (boite) boite.open = true;
+  if (memo) {
+    remplirChampsMaquette(memo);
+  } else {
+    remplirChampsMaquette({
+      unite: 1, hauteurCible: 0,
+      altitude: etat.ctx ? Math.round(altitudeCentre(etat.ctx) ?? 0) : 0,
+      rotation: 0, decalage: [0, 0], centre: [0, 0]
+    });
+  }
+  appliquerMaquette(memo
+    ? `Maquette « ${fichier.name} » reconnue : les réglages du projet sont réappliqués.`
+    : `Maquette « ${fichier.name} » lue : ${lu.triangles.length.toLocaleString('fr-FR')} triangles.`);
+}
+
+/* Le recalage est la seule opération qui pose la maquette dans le site : il ne
+   devine rien, il applique ce qui est écrit dans les champs. */
+function appliquerMaquette(prefixe = '') {
+  if (!etat.importeeBrute?.length) return;
+  const r = reglagesMaquette();
+  let recal;
+  try {
+    recal = recalerMaquette(etat.importeeBrute, {
+      centre: r.centre, altitude: r.altitude, echelle: r.unite,
+      rotationDeg: r.rotation, decalage: r.decalage, hauteurCible: r.hauteurCible
+    });
+  } catch (error) {
+    etatImport(`Recalage impossible : ${error.message}`);
+    return;
+  }
+  if (!recal.stats) { etatImport('Recalage impossible : maquette sans dimension mesurable.'); return; }
+  etat.importee = recal.triangles;
+  etat.maquetteInfo = {
+    nom: etat.importeeNom || 'maquette',
+    empreinte: etat.importeeEmpreinte,
+    triangles: recal.triangles.length,
+    unite: r.unite,
+    hauteurCible: r.hauteurCible,
+    altitude: r.altitude,
+    rotation: r.rotation,
+    decalage: r.decalage,
+    centre: r.centre,
+    echelle: recal.echelle
+  };
+  etat.maquette = null;                       // la maquette 3D doit être refaite
+  const avert = avertissementEchelle(recal.stats, {
+    empriseM: etat.ctx ? 2 * etat.ctx.curR : 1200
+  });
+  const mesure = `étalée sur ${Math.round(recal.stats.largeur)} × ${Math.round(recal.stats.profondeur)} m, `
+    + `${Math.round(recal.stats.hauteur)} m de haut`;
+  etatMaquette([mesure, descriptionMaquette(etat.maquetteInfo), avert || '']
+    .filter(Boolean).join(' · ')
+    + (etat.ctx ? '' : ' · chargez le site (étape 1) pour la voir sur la planche'));
+  etatImport(prefixe || `Maquette « ${etat.maquetteInfo.nom} » recalée.`);
+  if (etat.ctx) afficher();
+}
+
+function retirerMaquette() {
+  etat.importeeBrute = null;
+  etat.importeeNom = '';
+  etat.importeeEmpreinte = '';
+  etat.importee = [];
+  etat.maquetteInfo = null;
+  etat.maquette = null;
+  const outils = $('#man-maquette-outils');
+  if (outils) outils.hidden = true;
+  etatMaquette('');
+  etatImport('Maquette retirée : la planche ne contient plus que les données du site.');
+  if (etat.ctx) afficher();
+}
+
 /* ─────────────────────────── options et rendu ─────────────────────────── */
 
 function options() {
@@ -476,6 +633,8 @@ function options() {
     elevation: Number($('#man-elevation').value) || 35,
     exageration: Number($('#man-exag').value) || 3,
     hauteurBati: Number($('#man-hdef').value) || undefined,
+    importee: etat.importee,
+    maquette: etat.maquetteInfo,
     titre: titreCourant(),
     lieu: $('#man-place').value,
     auteur: $('#man-author').value,
@@ -500,6 +659,16 @@ function appliquerOptions(o) {
   if (o.echelle !== undefined) $('#man-scale').value = String(o.echelle);
   if (o.equidistance !== undefined) $('#man-equi').value = String(o.equidistance);
   if (o.rotation !== undefined) $('#man-rotation').value = String(rotationPlan(o));
+  if (o.maquette) {
+    etat.projetMaquette = o.maquette;
+    remplirChampsMaquette(o.maquette);
+    const outils = $('#man-maquette-outils');
+    if (outils) outils.hidden = false;
+    /* Le maillage n'est pas dans le projet : on ne fait que reprendre la
+       décision, et on le dit. */
+    etatMaquette(`Réglages repris du projet : ${descriptionMaquette(o.maquette)}. `
+      + 'Réimportez le fichier d’origine (même nom, mêmes dimensions) pour la voir sur la planche.');
+  }
   if (o.soleil) {
     if (o.soleil.date) $('#man-soleil-date').value = o.soleil.date;
     if (Number.isFinite(Number(o.soleil.heure))) $('#man-soleil-heure').value = Number(o.soleil.heure);
@@ -825,7 +994,7 @@ function comparer() {
 
 /* ─────────────────────────── exports ─────────────────────────── */
 
-const IDS_EXPORTS = ['#man-dxf', '#man-dxf-coupe', '#man-svg', '#man-png', '#man-print',
+const IDS_EXPORTS = ['#man-dxf', '#man-dxf-coupe', '#man-svg', '#man-pdf', '#man-png', '#man-print',
   '#man-obj', '#man-stl', '#man-ifc', '#man-geojson', '#man-projet'];
 
 function activerExports(actif) {
@@ -839,13 +1008,15 @@ function maquette() {
   const o = options();
   const signature = `${etat.ctx.sLat}|${etat.ctx.sLng}|${etat.ctx.curR}|${etat.ctx.shape}|`
     + `${etat.ctx.D.build?.length}|${$('#man-hdef').value}|`
-    + `${JSON.stringify(o.soleil)}|${o.ombres}|${o.arbres}`;
+    + `${JSON.stringify(o.soleil)}|${o.ombres}|${o.arbres}`
+    + `|${etat.importee.length}|${etat.maquetteInfo?.rotation || 0}|${etat.maquetteInfo?.altitude || 0}`;
   if (etat.maquette && etat.maquettePour === signature) return etat.maquette;
   const sc = scene(etat.ctx, o);
   etat.maquette = modeleDeScene(sc, etat.ctx, {
     hauteurBati: Number($('#man-hdef').value) || undefined,
     arbres: etat.couches.arbres !== false,
     ombres: o.ombres,
+    importee: o.importee,
     soleil: o.ombres ? soleilDeSite(etat.ctx, o) : null
   });
   etat.maquettePour = signature;
@@ -859,10 +1030,12 @@ function exporterDXF() {
       couches: etat.couches, parcelle: etat.parcelle, boundary: [],
       demiEmprise: demiEmprise(etat.ctx, options()),
       equidistance: Number($('#man-equi')?.value) || 0,
+      importee: etat.importee,
       titre: `UrbaTrame - Mise au net - ${$('#man-place').value || ''}`
     });
     telecharger(r.dxf, nomFichier(etat.style, 'dxf'), 'application/dxf');
-    etatExport(`DXF écrit · ${r.entites} entités · calques ${r.calques.join(', ')}`);
+    etatExport(`DXF écrit · ${r.entites.toLocaleString('fr-FR')} entités · calques ${r.calques.join(', ')}`
+      + (r.maquette ? ` · maquette importée : ${r.maquette.toLocaleString('fr-FR')} triangles sur le calque MAQUETTE` : ''));
   } catch (error) {
     etatExport(`DXF impossible : ${error.message}`);
   }
@@ -888,6 +1061,26 @@ function exporterSVG() {
   if (!etat.dernier) return;
   telecharger(etat.dernier.svg, nomFichier(`${etat.vue}-${etat.style}`, 'svg'), 'image/svg+xml');
   etatExport('SVG écrit — vectoriel, à l’échelle, prêt pour l’impression grand format.');
+}
+
+/* PDF vectoriel à l'échelle : le SVG de la planche est déjà en millimètres,
+   `pdf.mjs` le réécrit en opérateurs PDF au format exact. Ce n'est pas
+   « Imprimer / PDF », qui dépend du pilote et de la fenêtre du navigateur. */
+function exporterPDF() {
+  if (!etat.dernier) return;
+  try {
+    const r = plancheVersPdf(etat.dernier.svg, {
+      titre: titreCourant(),
+      auteur: [$('#man-author').value, $('#man-group').value].filter(Boolean).join(' · ')
+    });
+    telecharger(r.pdf, nomFichier(`${etat.vue}-${etat.style}`, 'pdf'), 'application/pdf');
+    etatExport(`PDF écrit · 1 page ${r.largeurMm} × ${r.hauteurMm} mm (${$('#man-paper').value}) `
+      + `· ${r.chemins.toLocaleString('fr-FR')} tracés vectoriels · ${r.textes} textes `
+      + `· ${(r.octets / 1024).toFixed(0)} ko`
+      + (r.ignores.length ? ` · éléments ignorés : ${r.ignores.join(', ')}` : ''));
+  } catch (error) {
+    etatExport(`PDF impossible : ${error.message}`);
+  }
 }
 
 async function exporterPNG() {
@@ -946,9 +1139,10 @@ function exporterGeoJSON() {
   const m = maquette();
   if (!m) return;
   try {
-    const r = geojsonMiseAuNet(etat.ctx, m, { parcelle: etat.parcelle });
+    const r = geojsonMiseAuNet(etat.ctx, m, { parcelle: etat.parcelle, maquette: etat.maquetteInfo });
     telecharger(r.geojson, nomFichier('sig', 'geojson'), 'application/geo+json');
-    etatExport(`GeoJSON écrit · ${r.objets.toLocaleString('fr-FR')} objets en WGS84 (bâti, parcelle, emprise)`);
+    etatExport(`GeoJSON écrit · ${r.objets.toLocaleString('fr-FR')} objets en WGS84 (bâti, parcelle, emprise`
+      + `${etat.importee.length ? ', maquette importée' : ''})`);
   } catch (error) {
     etatExport(`GeoJSON impossible : ${error.message}`);
   }
@@ -982,6 +1176,11 @@ $('#man-geoloc').addEventListener('click', geolocaliser);
 $('#man-render').addEventListener('click', afficher);
 $('#man-compare').addEventListener('click', comparer);
 $('#man-import').addEventListener('click', importerFichier);
+for (const id of CHAMPS_MQ) {
+  $(id)?.addEventListener('change', () => appliquerMaquette());
+}
+$('#man-mq-apply')?.addEventListener('click', () => appliquerMaquette());
+$('#man-mq-remove')?.addEventListener('click', retirerMaquette);
 
 $('#man-search').addEventListener('input', surRecherche);
 $('#man-search').addEventListener('focus', chargerLieux);
@@ -1092,6 +1291,7 @@ for (const id of ['#man-title', '#man-place', '#man-author', '#man-group']) {
 $('#man-dxf').addEventListener('click', exporterDXF);
 $('#man-dxf-coupe').addEventListener('click', exporterDXFCoupe);
 $('#man-svg').addEventListener('click', exporterSVG);
+$('#man-pdf').addEventListener('click', exporterPDF);
 $('#man-png').addEventListener('click', exporterPNG);
 $('#man-obj').addEventListener('click', exporterOBJ);
 $('#man-stl').addEventListener('click', exporterSTL);

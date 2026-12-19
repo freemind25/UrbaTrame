@@ -120,6 +120,18 @@ export function modeleDeScene(sc, ctx, o = {}) {
     });
   });
 
+  /* Maquette du projet importée (OBJ, GLB) : elle n'est ni un bâtiment OSM ni
+     un volume estimé — elle arrive déjà en triangles, posée par l'utilisateur,
+     et reste identifiée comme telle dans les stats et dans les exports. */
+  let importes = 0;
+  for (const triangle of o.importee || []) {
+    if (!Array.isArray(triangle) || triangle.length < 3) continue;
+    const pts = triangle.map(p => [Number(p[0]), Number(p[1]), Number(p[2])]);
+    if (!pts.every(p => p.every(Number.isFinite))) continue;
+    faces.push({ type: 'importe', id: -1, pts });
+    importes++;
+  }
+
   /* Arbres : un tronc et une couronne conique par sujet, posés sur le
      terrain. Ils restent des volumes indicatifs — un arbre OSM est un point
      géolocalisé, pas un relevé dendrométrique. */
@@ -169,6 +181,7 @@ export function modeleDeScene(sc, ctx, o = {}) {
     stats: {
       batiments: batiments.length,
       arbres: arbres.length,
+      importes,
       ombres,
       estimees,
       hauteurReference: hauteurRef,

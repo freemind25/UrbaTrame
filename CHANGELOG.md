@@ -5,6 +5,14 @@ versionnage [SemVer](https://semver.org/lang/fr/).
 
 ## [Non publié]
 
+### Ajouté — « Mise au net » : maquette importée et PDF vectoriel à l'échelle
+
+- **Import d'une maquette du projet (OBJ, GLB) et recalage.** Un maillage fait dans SketchUp, Rhino, Blender ou exporté de Revit en glTF se pose **dans** le site. L'échelle est **décidée**, jamais devinée : soit « 1 unité du fichier = X m », soit une **hauteur visée** en mètres (l'échelle est alors calculée sur la hauteur du modèle) — c'est cette dernière qui gagne quand les deux sont remplies. S'y ajoutent l'altitude de la base, la rotation autour de la verticale, le centre et un décalage fin. Le recalage ramène le modèle à son centre, le tourne, le met à l'échelle, puis le pose : dans cet ordre, pour qu'une rotation ne déplace pas la base. Nouveau module `public/js/mise-au-net/maquette-importee.mjs` (lecture OBJ par `parseObjText`, lecteur glTF 2.0 qui suit la hiérarchie des nœuds et les accessors indexés, mesures, recalage, empreinte, contrôle de vraisemblance — plafond 120 000 triangles).
+- **Ce que la maquette devient** : silhouette remplie au **plan** (un seul tracé « nonzero », entrée dans la légende), triangles teintés en **axonométrie**, ligne « `ilot.obj · 1 unité = 1 m · base 619 m · 24 triangles` » au **cartouche** (l'échelle décidée est écrite sur la planche), contour par triangle au calque **`MAQUETTE`** du DXF, groupe `IMPORTE` dans l'OBJ, facettes dans le STL, **`IFCTRIANGULATEDFACESET`** dans l'IFC 4 (sommets dédoublonnés, une seule `IFCBUILDINGELEMENTPROXY`), entité `maquette_importee` en `MultiPolygon` dans le GeoJSON. Le projet `.json` enregistre **la décision** (nom, empreinte, unité, hauteur visée, altitude, rotation, décalages), pas le maillage ; au réimport du même fichier, les réglages se réappliquent et le panneau répond « maquette reconnue ».
+- **PDF vectoriel à l'échelle**, en plus de l'impression navigateur : le bouton **PDF vectoriel (1 : N)** réécrit la planche SVG (déjà dessinée en millimètres papier) en opérateurs PDF, 1 unité = 1 mm = 72/25,4 pt. Une page au format exact (A4 → A0, portrait ou paysage), tracés et textes vectoriels, hachures en motifs PDF, accents en WinAnsi, aucune dépendance externe. Nouveau module `public/js/mise-au-net/pdf.mjs`, qui refuse de dessiner ce qu'il ne comprend pas : les éléments hors du sous-ensemble émis par la planche sont **listés dans le message d'export**. Mesures : plan A2 → 1 331 tracés, 16 textes, 707 Ko ; axonométrie → 13 223 tracés ; coupe → 37 textes.
+- **Défaut corrigé au passage** : `parseGlb` et `glb-writer.mjs` écrivaient et attendaient `0x20544C46` comme magie d'en-tête — les octets `FLT `, et non `glTF`. Les GLB de ce dépôt étaient illisibles par Blender, three.js ou tout autre lecteur, et aucun GLB standard ne pouvait entrer. L'écriture utilise désormais la valeur du standard (`0x46546C67`), la lecture **accepte les deux**.
+- Documentation `docs/MISE-AU-NET.md` (sections « La maquette du projet, importée » et « Le PDF vectoriel à l'échelle », tableau des exports, limites) ; **35 tests de plus** dans `test/mise-au-net.test.mjs` (125), suite complète à **1 136 tests**, `check-syntax` sur 257 fichiers.
+
 ### Ajouté — « Mise au net » : ce que la planche ne savait pas encore faire
 
 Relevé comparatif avec **Mapsta** (https://mapsta.app/), navigation réelle dans
@@ -33,9 +41,10 @@ l'éditeur ; seuls les manques qui ont un sens en Algérie ont été repris.
 
 ### Reste à faire, dit franchement
 
-- **Import d'une maquette** OBJ / GLB / DXF **et recalage** : le chargeur existe dans l'Atelier, la Mise au net ne l'expose pas encore.
-- **PDF vectoriel** à l'échelle : aujourd'hui l'impression du navigateur.
-- **Rhino `.3dm`**, cadastre, orthophoto : hors de portée ou sans donnée disponible (voir `docs/MISE-AU-NET.md`).
+- **DXF en entrée** pour une maquette : le lecteur DXF du dépôt existe (`parseDxfText`), mais un DXF de plan n'est pas un maillage — il faudrait extruder des polylignes fermées, avec une hauteur que le fichier ne porte pas. Non repris.
+- **IFC en entrée**, **glTF texte** (`.gltf`) et **Rhino `.3dm`** : hors de portée ou sans lecteur (voir `docs/MISE-AU-NET.md`).
+- **Géoréférencement d'une maquette importée** : l'échelle et la position sont décidées par l'utilisateur ; rien ne les déduit d'un fichier.
+- **Cadastre, orthophoto** : sans donnée disponible en Algérie (voir `docs/MISE-AU-NET.md`).
 
 ### Ajouté — « Mise au net » : la planche à l'échelle
 

@@ -541,7 +541,8 @@ export function maillageDeScene(sc, o) {
   for (const q of (sc && sc.maille) || []) ajoute(o.sol !== false ? q.pts : null, 'TERRAIN');
   for (const f of (sc && sc.faces) || []) {
     if (f.type === 'pointe' || !f.pts3 || f.pts3.length < 3) continue;
-    ajoute(f.pts3, f.type === 'toit' || f.type === 'pan' ? 'TOIT' : 'BATI');
+    ajoute(f.pts3, f.type === 'toit' || f.type === 'pan' ? 'TOIT'
+      : f.type === 'importe' ? 'IMPORTE' : 'BATI');
   }
   if (o.arbres !== false) for (const tree of (sc && sc.arbres) || []) {
     const h = Math.max(2, Math.min(35, Number(tree.h) || 6));

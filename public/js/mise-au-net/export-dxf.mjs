@@ -67,9 +67,24 @@ export function dxfMiseAuNet(ctx, o = {}) {
     entites.push({ t: 'texte', calque: 'PARCELLE', txt: `${Math.round(aire)} m2`, pos: [cx, cy], h: 2.5, align: 'center' });
   }
 
+  /* Maquette importée : son empreinte au sol, triangle par triangle, sur un
+     calque à part. C'est un contour, pas un volume — les volumes sont dans
+     OBJ/STL/IFC, où ils ont un sens. Un seul calque suffit à l'isoler dans
+     AutoCAD ou Illustrator. */
+  const importee = Array.isArray(o.importee) ? o.importee : [];
+  if (importee.length) {
+    if (!calques.some(c => c.nom === 'MAQUETTE')) calques.push({ nom: 'MAQUETTE', couleur: 'bleu' });
+    for (const triangle of importee) {
+      const pts = triangle.map(([x, y]) => [x, y]);
+      if (pts.length < 3) continue;
+      entites.push({ t: 'poly', calque: 'MAQUETTE', pts, ferme: true });
+    }
+  }
+
   return {
     dxf: dxf(entites, calques, { titre: o.titre || `UrbaTrame - Mise au net - ${ctx.siteName || ''}` }),
     entites: entites.length,
-    calques: calques.map(c => c.nom)
+    calques: calques.map(c => c.nom),
+    maquette: importee.length
   };
 }
