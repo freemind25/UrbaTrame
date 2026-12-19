@@ -25,6 +25,9 @@ import {
 } from './maquette-importee.mjs';
 import { plancheVersPdf } from './pdf.mjs';
 import {
+  ZONES, bornerRayon, resumePerimetre, phraseZone, rayonDessinable, FORME_FR
+} from './perimetre.mjs';
+import {
   objMiseAuNet, stlMiseAuNet, ifcMiseAuNet, geojsonMiseAuNet, dxfCoupeMiseAuNet
 } from './export-cao.mjs';
 import {
@@ -75,6 +78,9 @@ const etat = {
   carte: null,
   maquette: null,
   maquettePour: null,
+  /* rayon des données réellement disponibles : la zone dessinée ne peut pas
+     le dépasser sans une nouvelle récupération */
+  rCharge: 0,
   /* maquette du projet importée : les triangles du fichier, ceux qui sont
      posés dans le site, et la décision d'échelle qui les relie */
   importeeBrute: null,
@@ -172,6 +178,7 @@ function appliquerContexte(ctx, message) {
   if (!etat.axe) etat.axe = axeParDefaut(ctx, etat.parcelle);
   etatSite(message);
   activerExports(true);
+  majZone();
   afficher();
 }
 
@@ -192,6 +199,7 @@ async function chargerExemple() {
       lat: demo.site.lat, lon: demo.site.lon, radius: demo.site.R,
       shape: 'circle', name: demo.site.name, elements: demo.elements, terrain: demo.terrain
     });
+    etat.rCharge = Number(demo.site.R) || 600;
     const n = ctx.D.raw?.length || 0;
     appliquerContexte(ctx, `Exemple local · ${n.toLocaleString('fr-FR')} objets OpenStreetMap · aucun réseau sollicité`);
     majAxe();
@@ -205,7 +213,7 @@ async function chargerExemple() {
 async function chargerSite() {
   if (etat.charger) return;
   const lat = Number($('#man-lat').value), lon = Number($('#man-lon').value);
-  const radius = Math.max(150, Math.min(1500, Number($('#man-radius').value) || 600));
+  const radius = bornerRayon($('#man-radius').value);
   const shape = formeEmprise({ shape: $('#man-shape').value });
   if (!Number.isFinite(lat) || !Number.isFinite(lon)) { etatSite('Coordonnées invalides.'); return; }
   etat.charger = true;
@@ -229,6 +237,8 @@ async function chargerSite() {
     const donnees = await r.json();
     const nom = $('#man-place').value || 'Emprise personnalisée';
     const ctx = contexteDepuis({ lat, lon, radius, shape, name: nom, elements: donnees.elements, terrain: donnees.terrain });
+    ctx.sansDonnees = false;
+    etat.rCharge = radius;
     etat.parcelle = [];
     etat.axe = null;
     majParcelle();
@@ -236,8 +246,10 @@ async function chargerSite() {
       + (donnees.warnings?.includes('RELIEF_UNAVAILABLE') ? ' · relief indisponible (courbes absentes)' : ''));
     majAxe();
   } catch (error) {
-    etatSite(`Récupération impossible (${error.message}). L’exemple local reste utilisable hors ligne.`);
-    toast('Site indisponible — utilisez l’exemple');
+    /* Pas de demi-solution : la zone d'étude demandée existe quand même. Le
+       fond sera vide, mais le cadre, l'échelle, le cartouche, la parcelle, la
+       maquette importée et les exports fonctionnent — et le message le dit. */
+    empriseSeule({ motif: `récupération impossible (${error.message})` });
   } finally {
     etat.charger = false;
   }
@@ -308,7 +320,8 @@ async function choisirLieu(lieu) {
   const radius = Number($('#man-radius').value) || 600;
   majChampsSite({ lat: lieu.lat, lon: lieu.lon, radius, name: nomLieu(lieu) });
   $('#man-search').value = lieu.nom;
-  etatSite(`${nomLieu(lieu)} · ${lieu.lat.toFixed(4)}, ${lieu.lon.toFixed(4)} — récupération des données…`);
+  const resume = majZone(nomLieu(lieu));
+  etatSite(`${nomLieu(lieu)} · ${lieu.lat.toFixed(4)}, ${lieu.lon.toFixed(4)} · ${resume.libelle} — récupération des données…`);
   await chargerSite();
 }
 
@@ -326,9 +339,13 @@ async function chargerCarte() {
   boite.innerHTML = `<svg viewBox="0 0 ${c.w} ${c.h}" role="img" aria-label="Contour de l’Algérie">`
     + `<path d="${c.path}" fill="#DDE6DE" stroke="#5C7A66" stroke-width="1.1"/>`
     + '<g id="man-map-points"></g>'
+    + '<circle id="man-map-ring" r="7.5" fill="none" stroke="#B8573A" stroke-width="1" '
+    + 'stroke-dasharray="2 2" cx="-99" cy="-99" style="display:none"/>'
     + '<circle id="man-map-marker" r="3.4" fill="#B8573A" stroke="#FFFFFF" stroke-width="1.2" '
     + 'cx="-99" cy="-99" style="display:none"/>'
-    + '</svg><p class="man-map-note">Contour geoBoundaries (CC BY 4.0) — un clic fixe le site.</p>';
+    + '</svg><p class="man-map-note">Contour geoBoundaries (CC BY 4.0) — un clic fixe le site. '
+    + 'Le repère marque le <b>centre</b> ; la zone d’étude se règle ci-dessous et se lit sur la planche '
+    + '(à cette échelle du pays, 1 200 m tiendraient dans un dixième de pixel).</p>';
   marquerCarte(Number($('#man-lat').value), Number($('#man-lon').value));
   chargerLieux().then(tracerPoints);
   boite.querySelector('svg').addEventListener('click', async evenement => {
@@ -344,7 +361,8 @@ async function chargerCarte() {
       ? `${proche.nom}${proche.wilaya ? ', ' + proche.wilaya : ''}`
       : `${geo.lat.toFixed(3)}, ${geo.lon.toFixed(3)}`;
     majChampsSite({ lat: geo.lat, lon: geo.lon, name: nom });
-    etatSite(`Point choisi sur la carte · ${nom}`);
+    const resume = majZone(nom);
+    etatSite(`Point choisi sur la carte · ${nom} · ${resume.libelle} — « Récupérer ce site » charge le fond`);
   });
 }
 
@@ -368,6 +386,12 @@ function marquerCarte(lat, lon) {
   m.setAttribute('cx', x.toFixed(1));
   m.setAttribute('cy', y.toFixed(1));
   m.style.display = '';
+  const anneau = $('#man-map-ring');
+  if (anneau) {
+    anneau.setAttribute('cx', x.toFixed(1));
+    anneau.setAttribute('cy', y.toFixed(1));
+    anneau.style.display = '';
+  }
 }
 
 function geolocaliser() {
@@ -383,6 +407,100 @@ function geolocaliser() {
   }, erreur => {
     etatSite(`Position refusée ou indisponible (${erreur.message}).`);
   }, { enableHighAccuracy: false, timeout: 8000, maximumAge: 600000 });
+}
+
+/* ─────────────────────── la zone d'étude ─────────────────────── */
+
+/* Tout ce qui décrit le périmètre est lu ici, et nulle part ailleurs : le
+   rayon, la forme, le format de planche (le rectangle en dépend) et le rayon
+   réellement chargé. */
+function zoneCourante() {
+  return {
+    radius: Number($('#man-radius')?.value),
+    shape: $('#man-shape')?.value || 'circle',
+    paper: $('#man-paper')?.value || 'A3',
+    orientation: $('#man-ori')?.value || 'paysage',
+    charge: etat.rCharge
+  };
+}
+
+/* Le résumé affiché sous les champs : diamètre ou côtés, surface, échelle
+   papier — les mêmes nombres que la planche, puisqu'ils sortent des mêmes
+   fonctions. */
+function majZone(nom) {
+  const zone = zoneCourante();
+  const resume = resumePerimetre(zone);
+  const cible = $('#man-zone-state');
+  if (cible) {
+    /* pendant une récupération, l'emprise affichée n'est pas encore celle du
+       nouveau site : on ne la qualifie pas de « vide » à ce moment-là */
+    cible.textContent = phraseZone(resume, {
+      sansDonnees: Boolean(etat.ctx?.sansDonnees) && !etat.charger,
+      nom: nom || ''
+    });
+    cible.classList.toggle('man-state-warn', !resume.couvert || Boolean(etat.ctx?.sansDonnees));
+  }
+  $$('#man-zones [data-rayon]').forEach(b => {
+    const actif = Number(b.dataset.rayon) === bornerRayon(zone.radius);
+    b.classList.toggle('on', actif);
+    b.setAttribute('aria-checked', actif ? 'true' : 'false');
+  });
+  const charger = $('#man-load');
+  if (charger) charger.classList.toggle('man-btn-primary', !resume.couvert);
+  return resume;
+}
+
+/* Changer le périmètre ne redemande pas de données tant que la nouvelle zone
+   tient dans celles déjà chargées : la planche se recompose tout de suite.
+   Au-delà, la planche **reste à l'emprise couverte** — on ne dessine pas un
+   cadre vide en prétendant qu'il est documenté — et le message le dit. */
+function appliquerPerimetre({ rayon = null } = {}) {
+  if (rayon !== null) $('#man-radius').value = String(bornerRayon(rayon));
+  const zone = zoneCourante();
+  const resume = resumePerimetre(zone);
+  const dessinable = etat.ctx?.sansDonnees
+    ? resume.rayon
+    : rayonDessinable(resume.rayon, etat.rCharge);
+  if (etat.ctx) {
+    etat.ctx.curR = dessinable;
+    etat.ctx.shape = resume.forme;
+    etat.maquette = null; etat.maquettePour = null;
+    afficher();
+  }
+  majZone();
+  if (!etat.ctx) {
+    statut(`Zone d’étude : ${resume.libelle} — chargez le site pour la dessiner.`);
+  } else if (!resume.couvre) {
+    statut(`Zone d’étude : ${resume.libelle} · cadrage partiel — la planche ne montre que `
+      + `${Math.round(resume.montreLargeur)} × ${Math.round(resume.montreHauteur)} m `
+      + 'à cette échelle : agrandissez le format (A2, A1, A0) ou réduisez la zone.');
+  } else if (!resume.couvert) {
+    statut(`Zone demandée : ${resume.libelle} · planche maintenue à ${Math.round(dessinable)} m de rayon `
+      + '(données chargées) · « Récupérer ce site » élargira l’emprise.');
+  }
+}
+
+/* Emprise sans données : le cadre, l'échelle, le cartouche, la parcelle, la
+   maquette importée et tous les exports fonctionnent ; seul le fond est vide.
+   C'est ce qui rend une zone d'étude possible quand le service refuse ou que
+   le réseau est absent. */
+function empriseSeule({ motif = '' } = {}) {
+  const lat = Number($('#man-lat').value), lon = Number($('#man-lon').value);
+  if (!Number.isFinite(lat) || !Number.isFinite(lon)) { etatSite('Coordonnées invalides.'); return; }
+  const rayon = bornerRayon($('#man-radius').value);
+  const shape = formeEmprise({ shape: $('#man-shape').value });
+  const nom = $('#man-place').value || 'Emprise personnalisée';
+  const ctx = contexteDepuis({ lat, lon, radius: rayon, shape, name: nom, elements: [], terrain: null });
+  ctx.sansDonnees = true;
+  etat.rCharge = 0;
+  etat.parcelle = [];
+  etat.axe = null;
+  majParcelle();
+  appliquerContexte(ctx, `Emprise seule · ${nom} · ${Math.round(lat * 1e4) / 1e4}, ${Math.round(lon * 1e4) / 1e4}`
+    + (motif ? ` · ${motif}` : '')
+    + ' · fond vide (aucune donnée OpenStreetMap), cadre, échelle et exports actifs');
+  majAxe();
+  toast('Emprise posée sans données');
 }
 
 /* ─────────────────────────── import ─────────────────────────── */
@@ -1275,16 +1393,34 @@ $('#man-labels').addEventListener('click', () => {
 for (const id of ['#man-paper', '#man-ori', '#man-scale', '#man-equi']) {
   $(id).addEventListener('change', () => {
     etat.maquette = null;
+    /* un A2 paysage ne donne pas le même rectangle qu'un A3 portrait */
+    majZone();
     if (etat.ctx) afficher();
   });
 }
-/* Changer la forme de l'emprise ne demande pas de nouvelles données : le
-   rectangle reste à l'intérieur de la zone déjà récupérée. */
-$('#man-shape').addEventListener('change', () => {
-  if (etat.ctx) etat.ctx.shape = formeEmprise({ shape: $('#man-shape').value });
-  etat.maquette = null;
-  if (etat.ctx) afficher();
+/* Le périmètre est un réglage vivant : le rayon et la forme recomposent la
+   planche sans nouvelle requête tant que la zone tient dans les données déjà
+   chargées (voir `appliquerPerimetre`). */
+$('#man-shape').addEventListener('change', () => appliquerPerimetre());
+$('#man-radius').addEventListener('input', () => majZone());
+$('#man-radius').addEventListener('change', () => appliquerPerimetre());
+for (const id of ['#man-lat', '#man-lon']) {
+  $(id).addEventListener('change', () => {
+    /* Déplacer le centre change les données : on le signale, on ne fabrique
+       pas un fond qui n'existe pas. */
+    majZone();
+    if (etat.ctx) {
+      statut('Centre déplacé : « Récupérer ce site » chargera le fond à ce nouvel emplacement.');
+      $('#man-load').classList.add('man-btn-primary');
+    }
+  });
+}
+$$('#man-zones [data-rayon]').forEach(bouton => {
+  bouton.addEventListener('click', () => appliquerPerimetre({ rayon: Number(bouton.dataset.rayon) }));
 });
+$('#man-blank').addEventListener('click', () => empriseSeule({
+  motif: 'emprise posée sans fond, à la demande'
+}));
 for (const id of ['#man-title', '#man-place', '#man-author', '#man-group']) {
   $(id).addEventListener('change', afficher);
 }
@@ -1308,6 +1444,7 @@ if (!globalThis.FMEngine?.contours) {
 }
 
 chargerCarte();
+majZone();
 activerExports(false);
 choisirVue('plan', { silencieux: true });
 majQuadrants();

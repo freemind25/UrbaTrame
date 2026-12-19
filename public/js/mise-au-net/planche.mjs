@@ -795,8 +795,14 @@ export function renderAxo(ctx, o = {}) {
   const vue = vueAxon(modele, { ...o, soleilVecteur: eclairage });
   const largeur = largeurVue(vue), hauteur = hauteurVue(vue);
   const auto = o.scale === undefined || o.scale === null || o.scale === 'auto';
+  /* Une emprise sans données (maquette pas encore importée, fond absent) n'a
+     aucun volume à cadrer : sans ce garde-fou, l'échelle « auto » tombait au
+     1 : 100 sur une feuille vide. On retombe alors sur l'échelle du plan, qui
+     parle de l'emprise, pas du vide. */
   const besoin = Math.max(1000 * largeur / Math.max(1, dw - 10), 1000 * hauteur / Math.max(1, dh - 34));
-  const scale = auto ? (SCALES.find(s => s >= besoin) || SCALES[SCALES.length - 1]) : Number(o.scale) || 1000;
+  const scaleVide = vue.faces.length ? null : echelleAjustee(ctx, o);
+  const scale = !auto ? Number(o.scale) || 1000
+    : scaleVide || SCALES.find(s => s >= besoin) || SCALES[SCALES.length - 1];
   const k = 1000 / scale;
   const cx = MARGIN + dw / 2, cy = MARGIN + 14 + (dh - 20) / 2;
   const mx = (vue.bbox.x0 + vue.bbox.x1) / 2, my = (vue.bbox.y0 + vue.bbox.y1) / 2;

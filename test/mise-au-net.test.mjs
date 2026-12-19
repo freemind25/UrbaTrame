@@ -32,7 +32,12 @@ import {
   mesurerMaquette, recalerMaquette, empreinteMaquette, avertissementEchelle, MAX_TRIANGLES
 } from '../public/js/mise-au-net/maquette-importee.mjs';
 import { plancheVersPdf, largeurHelvetica } from '../public/js/mise-au-net/pdf.mjs';
+import {
+  ZONES, RAYON_MIN, RAYON_MAX, bornerRayon, resumePerimetre, echelleDeZone,
+  rayonDessinable, phraseZone, FORME_FR
+} from '../public/js/mise-au-net/perimetre.mjs';
 import { descriptionMaquette } from '../public/js/mise-au-net/planche.mjs';
+import { normaliser } from '../public/js/atelier/osm-data.mjs';
 import fs from 'node:fs';
 
 loadKernel();
@@ -1450,5 +1455,149 @@ describe('lot 3 · PDF vectoriel à l’échelle', () => {
     assert.ok(texte.includes('/Encoding /WinAnsiEncoding'));
     assert.ok(texte.includes('\\351') || texte.includes('é'), 'accents perdus');
     assert.ok(!/[^\x00-\xff]/.test(texte), 'caractère hors Latin-1 dans le PDF');
+  });
+});
+
+
+/* ═══════════════ la zone d'étude : périmètre choisi, jamais subi ═══════════════ */
+
+describe('zone d’étude · bornes, résumé, cohérence avec la planche', () => {
+  test('le rayon est borné, sans jamais renvoyer NaN', () => {
+    assert.equal(RAYON_MIN, 150);
+    assert.equal(RAYON_MAX, 1500);
+    assert.equal(bornerRayon(12), 150);
+    assert.equal(bornerRayon(5000), 1500);
+    assert.equal(bornerRayon(300), 300);
+    assert.equal(bornerRayon('450'), 450);
+    assert.equal(bornerRayon(''), 600);              // valeur par défaut
+    assert.equal(bornerRayon('abc'), 600);
+    assert.equal(bornerRayon(-5), 600);
+    assert.equal(bornerRayon(undefined, 800), 800);
+  });
+
+  test('cinq zones nommées, du plus fin au plus large', () => {
+    assert.equal(ZONES.length, 5);
+    assert.deepEqual(ZONES.map(z => z.rayon), [150, 300, 600, 1000, 1500]);
+    assert.deepEqual(ZONES.map(z => z.nom),
+      ['Îlot', 'Quartier', 'Secteur', 'Site élargi', 'Grande emprise']);
+  });
+
+  test('le résumé décrit la zone comme la planche la dessine', () => {
+    const cercle = resumePerimetre({ radius: 600 });
+    assert.equal(cercle.rayon, 600);
+    assert.equal(cercle.largeur, 1200);
+    assert.equal(cercle.hauteur, 1200);
+    assert.equal(Math.round(cercle.surfaceM2), 1130973);
+    assert.equal(Math.round(cercle.surfaceHa * 10) / 10, 113.1);
+    assert.match(cercle.libelle, /circulaire/);
+    assert.match(cercle.libelle, /1 200 m de diamètre/);
+    assert.match(cercle.libelle, /113,1 ha/);
+    assert.match(cercle.libelle, /1 : 5 000/);
+
+    const carre = resumePerimetre({ radius: 300, shape: 'square' });
+    assert.deepEqual([carre.largeur, carre.hauteur], [600, 600]);
+    assert.equal(carre.surfaceM2, 360000);
+    assert.equal(carre.echelle, 2500);
+    assert.equal(FORME_FR.square, 'carré');
+
+    const rect = resumePerimetre({ radius: 1000, shape: 'rect', paper: 'A2', orientation: 'paysage' });
+    const [lw, lh] = dimensionsEmprise({ curR: 1000, shape: 'rect' }, { paper: 'A2', orientation: 'paysage' });
+    assert.ok(Math.abs(rect.largeur - lw) < 1e-9 && Math.abs(rect.hauteur - lh) < 1e-9,
+      'le résumé doit sortir des fonctions de la planche');
+  });
+
+  test('l’échelle annoncée est celle que la planche choisira', () => {
+    for (const o of [
+      { radius: 600, shape: 'circle', paper: 'A3' },
+      { radius: 150, shape: 'circle', paper: 'A2' },
+      { radius: 1000, shape: 'rect', paper: 'A2', orientation: 'paysage' },
+      { radius: 300, shape: 'rect', paper: 'A1', orientation: 'portrait' },
+      { radius: 1500, shape: 'square', paper: 'A0', orientation: 'paysage' }
+    ]) {
+      const attendu = echelleAjustee({ curR: o.radius, shape: o.shape }, o);
+      assert.equal(echelleDeZone(
+        ...dimensionsEmprise({ curR: o.radius, shape: o.shape }, o), o.paper, o.orientation
+      ), attendu, `échelle incohérente pour ${JSON.stringify(o)}`);
+      assert.equal(resumePerimetre(o).echelle, attendu);
+    }
+  });
+
+  test('une zone plus large que les données chargées est signalée, pas dessinée', () => {
+    const r = resumePerimetre({ radius: 800, charge: 600 });
+    assert.equal(r.couvert, false);
+    assert.equal(r.depasse, 200);
+    assert.match(phraseZone(r), /s’arrêtent à 600 m/);
+    assert.match(phraseZone(r), /la planche reste à cette emprise/);
+    assert.equal(rayonDessinable(800, 600), 600);
+    assert.equal(rayonDessinable(300, 600), 300);
+    assert.equal(rayonDessinable(800, 0), 800);         // aucune donnée : rien à dépasser
+    assert.equal(resumePerimetre({ radius: 600, charge: 600 }).couvert, true);
+    assert.equal(resumePerimetre({ radius: 600 }).couvert, true);
+  });
+
+  test('une zone que le format ne peut pas cadrer est annoncée', () => {
+    const grande = resumePerimetre({ radius: 1500, shape: 'square', paper: 'A3' });
+    assert.equal(grande.couvre, false);
+    assert.ok(grande.montreHauteur < 3000);
+    assert.match(phraseZone(grande), /format insuffisant/);
+    assert.match(phraseZone(grande), /agrandissez le format/);
+    /* le même carré tient sur un A1 paysage */
+    assert.equal(resumePerimetre({ radius: 1500, shape: 'square', paper: 'A1' }).couvre, true);
+    assert.ok(!/format insuffisant/.test(phraseZone(resumePerimetre({ radius: 600 }))));
+  });
+
+  test('l’emprise sans données se dit en clair', () => {
+    const r = resumePerimetre({ radius: 1500 });
+    const phrase = phraseZone(r, { sansDonnees: true, nom: 'Béjaïa' });
+    assert.match(phrase, /^Béjaïa · zone circulaire/);
+    assert.match(phrase, /aucune donnée OpenStreetMap/);
+    assert.match(phrase, /cadre et exports actifs/);
+    assert.ok(!/s’arrêtent/.test(phrase));
+  });
+});
+
+describe('zone d’étude · une emprise sans fond reste une emprise', () => {
+  /* Le cas réel : le service refuse (réseau absent, 401, 503) — la zone doit
+     exister quand même, pour que l'échelle, le cadre et les exports vivent. */
+  const vide = {
+    sLat: 36.2642, sLng: 6.6969, curR: 600, shape: 'circle',
+    siteName: 'Emprise seule', D: normaliser([]), terrain: null, lang: 'fr'
+  };
+
+  test('le plan se compose, à l’échelle, sans un objet', () => {
+    const r = renderPlanche(vide, { paper: 'A3', scale: 'auto' });
+    assert.equal(r.stats.batiments, 0);
+    assert.equal(r.scale, 5000);
+    assert.ok(r.couvre);
+    assert.ok(r.svg.includes('id="man-emprise"'));
+    assert.ok(r.svg.includes('1 : 5000'));
+  });
+
+  test('l’axonométrie ne tombe pas au 1 : 100 sur une feuille vide', () => {
+    assert.equal(renderAxo(vide, { paper: 'A3' }).scale, 5000);
+    assert.equal(renderAxo({ ...vide, curR: 300 }, { paper: 'A3' }).scale, 2500);
+  });
+
+  test('la coupe et le DXF se composent aussi', () => {
+    const coupe = renderCoupe(vide, { paper: 'A3', axe: axeParDefaut(vide, []) });
+    assert.ok(coupe.longueur > 1000);
+    const dxf = dxfMiseAuNet(vide, {});
+    assert.ok(dxf.calques.includes('EMPRISE'));
+    assert.ok(dxf.dxf.includes('EMPRISE'));
+  });
+
+  test('le PDF d’une emprise vide reste un PDF valide à l’échelle', () => {
+    const r = plancheVersPdf(renderPlanche(vide, { paper: 'A2' }).svg);
+    assert.equal(r.largeurMm, 594);
+    assert.equal(r.hauteurMm, 420);
+    assert.deepEqual(r.ignores, []);
+  });
+
+  test('un changement de périmètre change réellement la planche', () => {
+    const grand = renderPlanche({ ...vide, curR: 1000 }, { paper: 'A3', scale: 'auto' });
+    const petit = renderPlanche({ ...vide, curR: 300 }, { paper: 'A3', scale: 'auto' });
+    assert.equal(petit.scale, 2500);
+    assert.equal(grand.scale, 10000);
+    assert.ok(petit.emprise[0] < grand.emprise[0]);
   });
 });

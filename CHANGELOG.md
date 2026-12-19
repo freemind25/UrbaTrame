@@ -5,6 +5,17 @@ versionnage [SemVer](https://semver.org/lang/fr/).
 
 ## [Non publié]
 
+### Corrigé — « Mise au net » : la zone d'étude se choisit (et existe même sans réseau)
+
+Signalé en usage : après une recherche de localité, impossible de choisir le périmètre étudié. Deux causes, toutes deux réelles.
+
+- **Le rayon n'était lu qu'une fois**, au moment de la récupération : `#man-radius` n'avait aucun écouteur. Le changer ensuite ne modifiait ni la planche, ni l'échelle, ni les exports — le réglage semblait mort. Le périmètre est désormais un réglage **vivant** : cinq zones nommées (*Îlot* 300 m, *Quartier* 600 m, *Secteur* 1 200 m, *Site élargi* 2 000 m, *Grande emprise* 3 000 m), un rayon libre de 150 à 1 500 m, trois formes, et une recomposition immédiate **sans nouvelle requête** tant que la zone tient dans les données déjà chargées.
+- **Un échec de récupération ne laissait aucune zone d'étude.** Désormais l'emprise demandée est posée quand même (lat, lon, rayon, forme) : cadre, échelle, cartouche, parcelle, maquette importée, DXF, PDF et IFC fonctionnent, seul le fond est vide — et c'est écrit. Un bouton **Emprise seule** permet de partir de là volontairement.
+- **La zone dessinée ne peut pas dépasser la zone couverte** : au-delà du rayon réellement chargé, la planche reste à l'emprise documentée, le message dit où s'arrêtent les données et le bouton *Récupérer ce site* passe en avant. Le résumé sous les champs (diamètre ou côtés, surface en ha, échelle papier) sort des **mêmes fonctions que la planche**, et un test le vérifie sur cinq combinaisons ; le cadrage partiel (zone de 3 km sur A3 à 1 : 10 000) est annoncé au lieu d'être subi.
+- **Carte du pays** : un anneau marque le centre, et la note précise qu'à cette échelle le périmètre ne peut pas y être représenté — la zone se lit sur la planche.
+- Nouveau module `public/js/mise-au-net/perimetre.mjs` ; **axes corrigés au passage** : l'axonométrie d'une emprise vide tombait au 1 : 100 (elle reprend l'échelle du plan), et les espaces insécables de `toLocaleString` sont normalisées dans les libellés de zone.
+- **11 tests de plus** (`test/mise-au-net.test.mjs` : 137), suite complète à **1 148 tests** ; vérifié au navigateur : rayon 600 → 300 recompose la planche en 1 : 2 500, *Grande emprise* refuse de mentir sur la couverture, recherche « Béjaïa » en échec `502` donne une emprise utilisable.
+
 ### Ajouté — « Mise au net » : maquette importée et PDF vectoriel à l'échelle
 
 - **Import d'une maquette du projet (OBJ, GLB) et recalage.** Un maillage fait dans SketchUp, Rhino, Blender ou exporté de Revit en glTF se pose **dans** le site. L'échelle est **décidée**, jamais devinée : soit « 1 unité du fichier = X m », soit une **hauteur visée** en mètres (l'échelle est alors calculée sur la hauteur du modèle) — c'est cette dernière qui gagne quand les deux sont remplies. S'y ajoutent l'altitude de la base, la rotation autour de la verticale, le centre et un décalage fin. Le recalage ramène le modèle à son centre, le tourne, le met à l'échelle, puis le pose : dans cet ordre, pour qu'une rotation ne déplace pas la base. Nouveau module `public/js/mise-au-net/maquette-importee.mjs` (lecture OBJ par `parseObjText`, lecteur glTF 2.0 qui suit la hiérarchie des nœuds et les accessors indexés, mesures, recalage, empreinte, contrôle de vraisemblance — plafond 120 000 triangles).

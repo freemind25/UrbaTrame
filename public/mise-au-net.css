@@ -54,6 +54,8 @@
 /* deux boutons de même poids (recaler / retirer) */
 .man-btns2{display:flex;gap:6px;margin-top:8px}
 .man-btns2 .man-btn{flex:1}
+/* état « à surveiller » : zone qui dépasse les données, ou emprise sans fond */
+.man-state-warn{color:#8E3F27;font-weight:600}
 details.man-sub summary{cursor:pointer;font-size:12px;font-weight:600;padding:4px 0;color:var(--ink,#17150F)}
 details.man-sub[open] summary{margin-bottom:4px}
 details.man-sub code{font-size:11px;background:#F1EEE7;padding:0 3px;border-radius:3px}

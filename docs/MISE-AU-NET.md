@@ -81,6 +81,53 @@ le dessin est déjà à l'échelle demandée et le fichier imprimé est juste.
   Elle est réglable (×1 à ×5) et automatiquement réduite si elle ne tient pas
   dans la feuille.
 
+## La zone d'étude
+
+Chercher une localité ne suffisait pas : le rayon et la forme de l'emprise
+n'étaient lus **qu'une seule fois**, au moment de la récupération. Les changer
+ensuite ne modifiait rien sur la planche — le réglage semblait mort — et si la
+récupération échouait (réseau, `401`, `503`), il ne restait **aucune zone
+d'étude** : ni cadre, ni échelle, ni rien à dessiner.
+
+Trois choses ont changé.
+
+**1. Le périmètre est un réglage vivant.** Cinq zones nommées — *Îlot* (300 m),
+*Quartier* (600 m), *Secteur* (1 200 m), *Site élargi* (2 000 m), *Grande
+emprise* (3 000 m) — ou un rayon libre de **150 à 1 500 m**, avec trois formes
+(circulaire, carrée, rectangle aux proportions de la planche). Un changement de
+rayon ou de forme recompose la planche **sans nouvelle requête**, tant que la
+zone tient dans les données déjà chargées.
+
+**2. La zone dessinée ne dépasse jamais la zone couverte.** Le module retient
+le **rayon réellement chargé**. Demander plus large ne fabrique pas un cadre
+vide présenté comme documenté : la planche reste à l'emprise couverte, le
+message dit où s'arrêtent les données (« les données chargées s'arrêtent à
+600 m ») et le bouton *Récupérer ce site* passe en avant. Le résumé affiché sous
+les champs — diamètre ou côtés, surface en hectares, échelle papier — sort des
+**mêmes fonctions que la planche** (`dimensionsEmprise`, `MARGIN`, `SCALES`) :
+le chiffre annoncé et le dessin ne peuvent pas diverger, et un test le vérifie
+sur cinq combinaisons de format et de forme. Quand même la plus grande échelle
+courante (1 : 10 000) ne cadre pas la zone, c'est écrit : « format
+insuffisant : à 1 : 10 000 la planche ne montre que 3 960 × 2 730 m —
+agrandissez le format ou réduisez la zone ».
+
+**3. Une emprise sans données reste une emprise.** Si le service refuse ou que
+le réseau manque, la zone demandée est **posée quand même** : latitude,
+longitude, rayon et forme deviennent un site sans objets. Le cadre, l'échelle,
+le cartouche, la parcelle traçable, la maquette importée, le DXF, le PDF et
+l'IFC fonctionnent ; seul le fond est vide, et le panneau l'écrit en toutes
+lettres (« aucune donnée OpenStreetMap : fond vide, cadre et exports actifs »).
+Un bouton **Emprise seule** permet de partir de là volontairement.
+
+Sur la carte du pays, le repère marque le **centre** ; il ne peut pas montrer
+l'échelle (1 200 m tiendraient dans un dixième de pixel à cette échelle de
+carte), et la note le dit. La zone se lit sur la planche.
+
+Module `public/js/mise-au-net/perimetre.mjs` (bornes, résumé, échelle de zone,
+rayon dessinable, phrases d'état) — 11 tests, dont la cohérence avec
+`echelleAjustee` de la planche et le cas de l'emprise vide (plan, axonométrie,
+coupe, DXF, PDF).
+
 ## L'emprise : cercle, carré, rectangle
 
 Trois formes, réglables à l'étape 1 :
@@ -359,15 +406,16 @@ noyau.
 - `public/js/mise-au-net/export-cao.mjs` — OBJ, STL, IFC 4, GeoJSON, DXF de coupe ;
 - `public/js/mise-au-net/export-dxf.mjs` — DXF de la planche ;
 - `public/js/mise-au-net/site.mjs` — localités, carte, lecture des fichiers ;
+- `public/js/mise-au-net/perimetre.mjs` — la zone d'étude : bornes, résumé chiffré, échelle, rayon dessinable ;
 - `public/js/mise-au-net/maquette-importee.mjs` — lecture OBJ/GLB, recalage, empreinte d'une maquette importée ;
 - `public/js/mise-au-net/pdf.mjs` — traduction de la planche SVG en PDF vectoriel à l'échelle ;
 - `public/js/mise-au-net/page.mjs` — câblage de l'interface ;
 - `public/data/communes-dz.json` (374 Ko), `public/data/carte-algerie.json` (15 Ko) — ressources locales ;
-- `test/mise-au-net.test.mjs` — 125 tests hors ligne (planche, vues, maquette, exports, import, maquette importée, PDF).
+- `test/mise-au-net.test.mjs` — 137 tests hors ligne (planche, vues, maquette, exports, import, maquette importée, PDF).
 
 ```bash
 node --test test/mise-au-net.test.mjs
-npm test          # suite complète : 1 136 tests
+npm test          # suite complète : 1 148 tests
 ```
 
 ## Limites, écrites sur la planche
@@ -402,6 +450,9 @@ npm test          # suite complète : 1 136 tests
   acceptées** (un IFC est un modèle BIM, pas un maillage) ; le glTF **texte**
   (`.gltf`) non plus — il faut un `.glb`. Un maillage importé reste un maillage :
   ni pièces, ni murs, ni matériaux.
+- Une **emprise sans données** est une emprise : elle donne un cadre et une
+  échelle justes, pas un plan. Le panneau et la planche le disent ; aucun export
+  ne présente un fond vide comme un relevé.
 - Le **PDF** est du PDF 1.4 avec les polices Base-14 (Helvetica) et l'encodage
   Latin-1 : tout le français passe, mais ni les alphabets non latins ni une
   police de la charte du projet. Ce n'est pas un PDF/X pour imprimeur.

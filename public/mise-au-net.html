@@ -34,8 +34,9 @@
 
     <section class="man-panel">
       <h2 class="man-step"><span>1</span> Le lieu</h2>
-      <p class="man-hint">Cherchez une localité, cliquez sur la carte, ou saisissez les coordonnées.
-        L’exemple d’El Khroub fonctionne sans réseau.</p>
+      <p class="man-hint">Cherchez une localité, cliquez sur la carte, ou saisissez les coordonnées —
+        puis <b>réglez la zone d’étude</b> avant de récupérer le site. L’exemple d’El Khroub fonctionne
+        sans réseau.</p>
 
       <label class="man-field">Chercher une localité
         <input id="man-search" type="search" placeholder="ex. El Khroub, Béjaïa, Ouargla…"
@@ -52,6 +53,19 @@
         <label>Latitude<input id="man-lat" type="number" step="0.0001" value="36.2642"></label>
         <label>Longitude<input id="man-lon" type="number" step="0.0001" value="6.6969"></label>
       </div>
+      <p class="man-export-titre" id="man-zone-titre">Zone d’étude</p>
+      <div class="man-chips" id="man-zones" role="radiogroup" aria-label="Zone d’étude">
+        <button class="man-chip" data-rayon="150" role="radio" aria-checked="false"
+          title="300 m de côté — un îlot">Îlot</button>
+        <button class="man-chip" data-rayon="300" role="radio" aria-checked="false"
+          title="600 m — un quartier">Quartier</button>
+        <button class="man-chip on" data-rayon="600" role="radio" aria-checked="true"
+          title="1 200 m — un secteur">Secteur</button>
+        <button class="man-chip" data-rayon="1000" role="radio" aria-checked="false"
+          title="2 000 m — site élargi">Site élargi</button>
+        <button class="man-chip" data-rayon="1500" role="radio" aria-checked="false"
+          title="3 000 m — grande emprise">Grande</button>
+      </div>
       <div class="man-grid2">
         <label>Rayon (m)<input id="man-radius" type="number" min="150" max="1500" step="50" value="600"></label>
         <label>Emprise
@@ -62,14 +76,17 @@
           </select>
         </label>
       </div>
+      <p id="man-zone-state" class="man-state" role="status" aria-live="polite"></p>
       <div class="man-row">
         <button id="man-sample" class="man-btn man-btn-primary">Exemple · El Khroub</button>
         <button id="man-load" class="man-btn">Récupérer ce site</button>
       </div>
-      <div class="man-row">
+      <div class="man-btns2">
         <button id="man-geoloc" class="man-btn man-btn-small">Ma position</button>
-        <span id="man-site-state" class="man-state" role="status" aria-live="polite">Aucune donnée chargée.</span>
+        <button id="man-blank" class="man-btn man-btn-small"
+          title="Cadre, échelle et exports sans fond OpenStreetMap">Emprise seule</button>
       </div>
+      <p id="man-site-state" class="man-state" role="status" aria-live="polite">Aucune donnée chargée.</p>
     </section>
 
     <section class="man-panel">
@@ -339,6 +356,6 @@
 <div id="man-toast" class="man-toast" role="status" aria-live="polite"></div>
 
 <script src="/js/atelier/engine.js?v=20261108bot1"></script>
-<script type="module" src="/js/mise-au-net/page.mjs?v=20261126man6"></script>
+<script type="module" src="/js/mise-au-net/page.mjs?v=20261126man7"></script>
 </body>
 </html>
