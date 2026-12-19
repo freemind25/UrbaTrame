@@ -15,6 +15,17 @@ const $ = selector => document.querySelector(selector);
 const $$ = selector => [...document.querySelectorAll(selector)];
 
 const SAMPLE_URL = '/data/atelier-elkhroub.json';
+
+/* Réponses d'erreur connues de /api/atelier/extract, dites en clair. */
+const MESSAGES_API = {
+  STUDENT_AUTH_UNAVAILABLE:
+    'la session étudiante n’est pas disponible sur ce déploiement — ouvrez la Mise au net '
+    + 'depuis l’Atelier topo une fois connecté, ou continuez avec l’exemple local',
+  ORIGIN_NOT_ALLOWED: 'cette adresse n’est pas autorisée à interroger le service',
+  RELIEF_UNAVAILABLE: 'le relief est momentanément indisponible (courbes absentes)',
+  TOO_MANY_REQUESTS: 'trop de demandes en peu de temps — réessayez dans un instant',
+  RATE_LIMITED: 'trop de demandes en peu de temps — réessayez dans un instant'
+};
 const SAMPLE = { lat: 36.2642, lon: 6.6969, radius: 600, shape: 'circle', name: 'El Khroub, Constantine' };
 
 const etat = {
@@ -141,7 +152,13 @@ async function chargerSite() {
         lat, lon, radius, include: ['buildings', 'roads', 'landuse', 'water', 'parcels'], terrain: true, terrainN: 24
       })
     });
-    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    if (!r.ok) {
+      /* Les routes d'Altiplan répondent avec un code d'erreur lisible : on le
+         traduit plutôt que d'afficher « HTTP 503 » à l'étudiant. */
+      let code = '';
+      try { code = (await r.json())?.error || ''; } catch { /* corps non JSON */ }
+      throw new Error(MESSAGES_API[code] || `HTTP ${r.status}${code ? ' ' + code : ''}`);
+    }
     const donnees = await r.json();
     etat.ctx = contexteDepuis({ lat, lon, radius, shape, name: 'Emprise personnalisée',
       elements: donnees.elements, terrain: donnees.terrain });

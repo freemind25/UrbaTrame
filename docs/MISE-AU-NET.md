@@ -86,3 +86,11 @@ node --test test/mise-au-net.test.mjs
   1 036 bâtiments de l'exemple) : les volumes restent indicatifs.
 - Le relief est un **modèle**, pas un levé ; l'équidistance des courbes est
   calculée sur l'amplitude et affichée.
+
+## Déploiement
+
+En local, `POST /api/atelier/extract` interroge les miroirs OpenStreetMap. Sur un
+déploiement où l'authentification étudiante est active (`FM_STUDENT_AUTH=required`),
+la même route répond `503 STUDENT_AUTH_UNAVAILABLE` sans session : la page le dit
+en clair et propose l'exemple local plutôt qu'un code d'erreur brut. L'exemple et
+la composition de la planche fonctionnent, eux, sans aucun appel réseau.
