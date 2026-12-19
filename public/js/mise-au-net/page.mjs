@@ -199,9 +199,12 @@ function appliquerContexte(ctx, message) {
   afficher();
 }
 
-async function chargerExemple() {
+/* L'exemple est le seul jeu de données qui ne demande ni réseau ni connexion :
+   c'est lui qui remplit la planche à l'ouverture, pour que la page ne s'ouvre
+   jamais sur une boîte vide. */
+async function chargerExemple({ auto = false } = {}) {
   try {
-    etatSite('Chargement de l’exemple local…');
+    if (!auto) etatSite('Chargement de l’exemple local…');
     const r = await fetch(SAMPLE_URL, { cache: 'force-cache' });
     if (!r.ok) throw new Error(`HTTP ${r.status}`);
     const demo = await r.json();
@@ -218,9 +221,12 @@ async function chargerExemple() {
     });
     etat.rCharge = Number(demo.site.R) || 600;
     const n = ctx.D.raw?.length || 0;
-    appliquerContexte(ctx, `Exemple local · ${n.toLocaleString('fr-FR')} objets OpenStreetMap · aucun réseau sollicité`);
+    appliquerContexte(ctx, auto
+      ? `Planche de démonstration · exemple local El Khroub · ${n.toLocaleString('fr-FR')} objets `
+        + 'OpenStreetMap, aucun réseau sollicité — « Récupérer ce site » demande les données du point choisi'
+      : `Exemple local · ${n.toLocaleString('fr-FR')} objets OpenStreetMap · aucun réseau sollicité`);
     majAxe();
-    toast('Exemple chargé');
+    if (!auto) toast('Exemple chargé');
   } catch (error) {
     etatSite(`Exemple indisponible : ${error.message}`);
     toast('Exemple indisponible');
@@ -263,10 +269,18 @@ async function chargerSite() {
       + (donnees.warnings?.includes('RELIEF_UNAVAILABLE') ? ' · relief indisponible (courbes absentes)' : ''));
     majAxe();
   } catch (error) {
-    /* Pas de demi-solution : la zone d'étude demandée existe quand même. Le
-       fond sera vide, mais le cadre, l'échelle, le cartouche, la parcelle, la
-       maquette importée et les exports fonctionnent — et le message le dit. */
-    empriseSeule({ motif: `récupération impossible (${error.message})` });
+    /* Une planche vide n'apprend rien. Si une planche est déjà à l'écran, on la
+       garde telle quelle et on dit pourquoi ; le cadre vide ne sert que de
+       dernier recours, quand il n'y a vraiment rien à montrer. */
+    const motif = `récupération impossible (${error.message})`;
+    const deja = etat.ctx?.D?.raw?.length || 0;
+    if (deja) {
+      etatSite(`Planche conservée · ${motif} · la planche affichée reste « ${etat.ctx.siteName} » `
+        + "(exemple local, aucun réseau) — ce ne sont pas les données du point demandé");
+      toast('Récupération impossible : la planche reste affichée');
+    } else {
+      empriseSeule({ motif });
+    }
   } finally {
     etat.charger = false;
   }
@@ -492,12 +506,26 @@ async function majCadrage({ cadrer = false } = {}) {
   const lat = Number($('#man-lat').value), lon = Number($('#man-lon').value);
   if (!Number.isFinite(lat) || !Number.isFinite(lon)) { boite.hidden = true; return; }
   const jetons = `${lat.toFixed(5)}|${lon.toFixed(5)}`;
-  if (etat.periodeCommune === jetons && etat.commune) { if (cadrer) cadrerCarte('commune'); return; }
+  /* Deux appels se croisent dès qu'un point change : `majChampsSite` déclenche
+     un cadrage sans demande de recadrage, puis `choisirLieu` en réclame un.
+     Sans ce verrou, le second trouvait le jeton du premier, cadrait sur
+     l'**ancienne** commune et la carte restait sur la ville précédente. */
+  if (etat.periodeCommune === jetons) {
+    if (!cadrer) return;
+    if (etat.cadrageEnCours) { etat.cadrerApres = true; return; }
+    if (etat.commune) cadrerCarte('commune');
+    return;
+  }
   etat.periodeCommune = jetons;
+  etat.cadrageEnCours = true;
 
   const communes = await chargerLimites();
+  const avant = etat.commune;
   const trouve = communeDe(communes, lat, lon);
   etat.commune = trouve ? trouve.commune : null;
+  /* changer de commune change le cadre : garder la fenêtre de la ville
+     précédente laisserait le repère hors champ sans le dire */
+  const changeDeCommune = !avant || !etat.commune || avant !== etat.commune;
   tracerCommune(etat.commune);
   const bouton = $('#man-map-commune');
   if (bouton) bouton.disabled = !etat.commune;
@@ -505,6 +533,15 @@ async function majCadrage({ cadrer = false } = {}) {
   const etatCommune = $('#man-commune-state');
   const liste = $('#man-quartiers');
   const note = $('#man-quartiers-note');
+  /* le drapeau ne retombe qu'à la toute fin : une demande de recadrage arrivée
+     pendant le calcul doit encore être honorée */
+  const finDeCadrage = () => {
+    etat.cadrageEnCours = false;
+    if ((cadrer || etat.cadrerApres || changeDeCommune) && etat.commune) {
+      etat.cadrerApres = false;
+      cadrerCarte('commune');
+    }
+  };
   if (!etat.commune) {
     boite.hidden = false;
     if (etatCommune) {
@@ -515,13 +552,13 @@ async function majCadrage({ cadrer = false } = {}) {
     }
     if (liste) liste.innerHTML = '';
     if (note) note.textContent = '';
+    finDeCadrage();
     return;
   }
   boite.hidden = false;
   const c = etat.commune;
   const s = resumeCommune(c, trouve.exact, trouve.distanceKm);
   if (etatCommune) etatCommune.textContent = s;
-  if (cadrer) cadrerCarte('commune');
 
   /* Quartiers : les localités du répertoire qui tombent dans le contour. Ce
      sont des localités connues, pas des quartiers administratifs — la note le
@@ -555,6 +592,7 @@ async function majCadrage({ cadrer = false } = {}) {
       : 'Aucune localité du répertoire ne tombe dans cette commune : cliquez sur la carte '
         + 'pour poser le point vous-même.';
   }
+  finDeCadrage();
 }
 
 /* Les quartiers sur la carte : sans eux, la liste du panneau resterait une
@@ -1755,7 +1793,7 @@ function imprimer() {
 
 /* ─────────────────────────── câblage ─────────────────────────── */
 
-$('#man-sample').addEventListener('click', chargerExemple);
+$('#man-sample').addEventListener('click', () => chargerExemple());
 $('#man-load').addEventListener('click', chargerSite);
 $('#man-geoloc').addEventListener('click', geolocaliser);
 $('#man-render').addEventListener('click', afficher);
@@ -1784,6 +1822,10 @@ $('#man-map-pays')?.addEventListener('click', () => {
 for (const id of ['#man-lat', '#man-lon']) {
   $(id)?.addEventListener('change', () => { etat.periodeCommune = null; majCadrage(); });
 }
+
+/* Ouverture : la planche est déjà composée (exemple local, hors réseau). Une
+   page qui s'ouvre sur « Chargez un site » ne montre pas ce qu'elle sait faire. */
+chargerExemple({ auto: true });
 
 $('#man-search').addEventListener('input', surRecherche);
 $('#man-search').addEventListener('focus', chargerLieux);

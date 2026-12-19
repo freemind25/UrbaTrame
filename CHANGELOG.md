@@ -5,6 +5,25 @@ versionnage [SemVer](https://semver.org/lang/fr/).
 
 ## [Non publié]
 
+### Corrigé — « Mise au net » : la planche n'est plus vide
+
+Signalé tel quel : « le plan affiché est vide ». Deux causes, distinctes.
+
+1. **À l'ouverture**, la planche n'était pas composée : le grand cadre affichait « Chargez un site, puis composez la planche ». Rien n'était dessiné avant un clic — et si la récupération échouait, il ne restait qu'un cadre vide. Désormais la page **s'ouvre sur une planche composée** à partir de l'exemple local (El Khroub, 1 577 objets OpenStreetMap, aucun réseau sollicité) et le dit : « Planche de démonstration · exemple local El Khroub · … ».
+2. **En production, l'extraction OSM répond 401** (`STUDENT_AUTH_REQUIRED`) à un visiteur sans session étudiante : `/api/atelier/extract` est protégé par la connexion. « Récupérer ce site » échouait donc et la page retombait sur une emprise sans données — un plan vide.
+
+Correction : un échec de récupération **ne vide plus la planche**. La planche en place reste affichée, avec le motif exact (« planche conservée · récupération impossible (…) · la planche affichée reste « … » — ce ne sont pas les données du point demandé »). Le cadre vide ne sert plus que de dernier recours, quand il n'y a vraiment rien à montrer.
+
+Mesuré au navigateur : ouverture → 1 376 nœuds SVG dans la planche, 13 groupes de bâti, message de démonstration ; échec d'extraction simulé (503) → planche **inchangée** (1 376 nœuds, même plan) au lieu d'un cadre vide ; 0 erreur JS.
+
+### Corrigé — « Mise au net » : la carte suit la commune qu'on choisit
+
+Défaut introduit puis trouvé en vérifiant la livraison « la commune d'abord » : en passant d'une ville à une autre (recherche, coordonnées), le bandeau annonçait bien la nouvelle commune mais **la carte restait cadrée sur la précédente** — le repère sortait du cadre sans que rien ne le dise.
+
+- Cause : deux appels de cadrage se croisent dès qu'un point change (`majChampsSite` sans recadrage, puis `choisirLieu` avec). Le second trouvait le jeton du premier et cadrait sur l'**ancienne** commune.
+- Correction : un verrou (`cadrageEnCours` / `cadrerApres`) et une règle simple — **changer de commune recadre**, même sans demande explicite ; garder la commune ne bouge pas la vue (un clic sur la carte ne fait pas sauter le cadre).
+- Mesuré au navigateur : El Khroub `viewBox` `325.8 50.4 6.1 7.3` → Constantine `325.9 49.9 5.7 5.1` → retour El Khroub `325.8 50.4 6.1 7.3`, bandeau et quartiers suivant à chaque fois ; 0 erreur JS.
+
 ### Corrigé — « Mise au net » : la commune d'abord, le quartier ensuite
 
 Le défaut était un défaut d'**ordre** : on choisissait un point, la page posait un cercle de 600 m autour, et la ville n'apparaissait jamais. Impossible de situer l'étude dans un quartier.
