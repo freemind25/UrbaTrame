@@ -22,7 +22,7 @@
 
    Aucune dépendance au DOM : la page et les tests Node évaluent ce module. */
 
-import { parseObjText, parseGlb } from '../atelier/local-layers.mjs';
+import { parseObjText, parseGlb, parseDxfText } from '../atelier/local-layers.mjs';
 
 const D2R = Math.PI / 180;
 /* Plafond de triangles : au-delà, la planche SVG et le fichier OBJ deviennent
@@ -152,9 +152,49 @@ function lireAccessor(doc, bin, index) {
  */
 export function trianglesGLB(u8, { fileName = 'maquette.glb' } = {}) {
   const valide = parseGlb(u8);                       // valide l'entête, donne le JSON
-  const doc = valide.json;
   const bin = blocBinaire(u8);
   if (!bin) throw new Error('GLB sans bloc binaire');
+  return trianglesDeDocument(valide.json, bin, { fileName });
+}
+
+/**
+ * glTF 2.0 **texte** (`.gltf`) dont les tampons sont embarqués en `data:` URI —
+ * l'écriture que produisent Blender (« glTF Embedded »), three.js et la
+ * plupart des convertisseurs en ligne. Un `.gltf` qui renvoie à des fichiers
+ * `.bin` externes n'est pas lisible ici : c'est dit, et la sortie est `.glb`.
+ */
+export function trianglesGLTF(texte, { fileName = 'maquette.gltf' } = {}) {
+  let doc;
+  try { doc = typeof texte === 'string' ? JSON.parse(texte) : texte; } catch { throw new Error('glTF illisible (JSON)'); }
+  if (!doc || typeof doc !== 'object') throw new Error('glTF illisible (JSON)');
+  const buffer = doc.buffers?.[0];
+  if (!buffer) throw new Error('glTF sans tampon');
+  const uri = String(buffer.uri || '');
+  if (!uri.startsWith('data:')) {
+    throw new Error('glTF à fichiers .bin externes : exportez-le en .glb (binaire) ou en glTF « embedded »');
+  }
+  const virgule = uri.indexOf(',');
+  const entete = uri.slice(0, virgule);
+  const donnees = uri.slice(virgule + 1);
+  let u8;
+  if (/;base64/i.test(entete)) {
+    if (typeof atob === 'function') {
+      const binaire = atob(donnees);
+      u8 = new Uint8Array(binaire.length);
+      for (let i = 0; i < binaire.length; i++) u8[i] = binaire.charCodeAt(i);
+    } else {
+      u8 = new Uint8Array(Buffer.from(donnees, 'base64'));
+    }
+  } else {
+    const texteBrut = decodeURIComponent(donnees);
+    u8 = new Uint8Array(texteBrut.length);
+    for (let i = 0; i < texteBrut.length; i++) u8[i] = texteBrut.charCodeAt(i);
+  }
+  return trianglesDeDocument(doc, u8, { fileName });
+}
+
+/* Le cœur commun GLB / glTF : un document glTF + son bloc binaire. */
+export function trianglesDeDocument(doc, bin, { fileName = 'maquette' } = {}) {
   const triangles = [];
   let sommets = 0, primitives = 0;
 
@@ -206,6 +246,65 @@ export function trianglesGLB(u8, { fileName = 'maquette.glb' } = {}) {
   }
   if (triangles.length > MAX_TRIANGLES) triangles.length = MAX_TRIANGLES;
   return { triangles, sommets, primitives, fileName };
+}
+
+/* ─────────────────────────── lecture DXF ─────────────────────────── */
+
+/**
+ * DXF → triangles. Deux écritures seulement, celles qui portent réellement de
+ * la 3D dans un DXF :
+ *
+ *   · **3DFACE** — le maillage tel qu'il a été exporté (SketchUp, AutoCAD,
+ *     ArchiCAD) : trois ou quatre coins, chacun avec son altitude ;
+ *   · **polylignes fermées** — des contours au sol ; ils sont **extrudés** sur
+ *     une hauteur que l'utilisateur décide (un DXF de plan ne porte aucune
+ *     hauteur de bâtiment).
+ *
+ * Le reste (lignes ouvertes, points, textes) ne fait pas une maquette : c'est
+ * compté et annoncé, jamais extrudé au hasard.
+ *
+ * @param {string} texte DXF ASCII
+ * @param {object} [o] { hauteur = 3 (m), fileName }
+ * @returns {{triangles:Array, faces3d:number, polylignes:number, ignorees:number,
+ *            hauteur:number, fileName:string}}
+ */
+export function trianglesDXF(texte, { hauteur = 3, fileName = 'maquette.dxf' } = {}) {
+  const lu = parseDxfText(texte, { fileName });
+  const h = Number(hauteur) > 0 ? Number(hauteur) : 3;
+  const triangles = [];
+  let faces3d = 0, polylignes = 0, ignorees = 0;
+
+  const pousser = pts => {
+    if (pts.length < 3) return;
+    for (let k = 1; k < pts.length - 1; k++) triangles.push([pts[0], pts[k], pts[k + 1]]);
+  };
+
+  for (const entite of lu.entities || []) {
+    if (entite.kind === 'face3d') {
+      const pts = (entite.pts3 || []).filter(p => p.every(Number.isFinite));
+      if (pts.length >= 3) { pousser(pts); faces3d++; }
+      else ignorees++;
+      continue;
+    }
+    if (entite.kind === 'poly') {
+      const z = Number(entite.z) || 0;
+      const pts = (entite.pts || []).filter(p => Array.isArray(p) && p.length >= 2);
+      if (pts.length < 3) { ignorees++; continue; }
+      const bas = pts.map(([x, y]) => [x, y, z]);
+      const haut = pts.map(([x, y]) => [x, y, z + h]);
+      pousser(haut);                                   // toiture
+      for (let i = 0; i < pts.length; i++) {
+        const j = (i + 1) % pts.length;
+        triangles.push([bas[i], bas[j], haut[j]]);
+        triangles.push([bas[i], haut[j], haut[i]]);
+      }
+      polylignes++;
+      continue;
+    }
+    ignorees++;
+  }
+  if (triangles.length > MAX_TRIANGLES) triangles.length = MAX_TRIANGLES;
+  return { triangles, faces3d, polylignes, ignorees, hauteur: h, fileName };
 }
 
 /* ─────────────────────────── mesures et recalage ─────────────────────────── */
@@ -292,4 +391,84 @@ export function avertissementEchelle(stats, { empriseM = 1200 } = {}) {
   if (plusGrand < 2) return 'maquette minuscule (moins de 2 m) : vérifiez l’unité du fichier (cm, mm ?)';
   if (stats.hauteur > 300) return 'hauteur supérieure à 300 m : vérifiez l’axe vertical (Y vers le haut ?)';
   return null;
+}
+
+/* ─────────────────────── calage dans la parcelle ─────────────────────── */
+
+/* Angle (degrés, sens trigonométrique, depuis l'est) du plus long côté d'un
+   anneau : c'est l'axe naturel d'une parcelle, et le repère auquel on aligne
+   une maquette. */
+export function axeDeParcelle(parcelle) {
+  const pts = (parcelle || []).filter(p => Array.isArray(p) && p.length >= 2 && p.every(Number.isFinite));
+  if (pts.length < 3) return null;
+  let meilleur = null;
+  for (let i = 0; i < pts.length; i++) {
+    const a = pts[i], b = pts[(i + 1) % pts.length];
+    const dx = b[0] - a[0], dy = b[1] - a[1];
+    const longueur = Math.hypot(dx, dy);
+    if (!meilleur || longueur > meilleur.longueur) {
+      meilleur = { longueur, angle: Math.atan2(dy, dx) * 180 / Math.PI };
+    }
+  }
+  return meilleur && meilleur.longueur > 0 ? meilleur.angle : null;
+}
+
+/**
+ * Calage automatique : la maquette est mise à l'échelle pour tenir **dans la
+ * parcelle dessinée**, tournée pour que son plus grand côté suive le plus long
+ * côté de la parcelle, et centrée sur la parcelle. Ce sont des réglages, pas
+ * une vérité : ils atterrissent dans les champs, où l'utilisateur peut les
+ * corriger, et la planche écrit ce qui a servi.
+ *
+ * @returns {{centre:number[], echelle:number, rotation:number,
+ *            largeur:number, profondeur:number, parcelleLargeur:number,
+ *            parcelleProfondeur:number}|null}
+ */
+export function calerSurParcelle(triangles, parcelle, { marge = 0.06, aligner = true } = {}) {
+  const mesures = mesurerMaquette(triangles);
+  const pts = (parcelle || []).filter(p => Array.isArray(p) && p.length >= 2 && p.every(Number.isFinite));
+  if (!mesures || pts.length < 3) return null;
+  const xs = pts.map(p => p[0]), ys = pts.map(p => p[1]);
+  const minX = Math.min(...xs), maxX = Math.max(...xs);
+  const minY = Math.min(...ys), maxY = Math.max(...ys);
+  const parcelleLargeur = maxX - minX, parcelleProfondeur = maxY - minY;
+  if (!(parcelleLargeur > 0) || !(parcelleProfondeur > 0)) return null;
+  const taux = Math.max(0, Math.min(0.45, Number(marge)));
+  const utileW = parcelleLargeur * (1 - 2 * taux);
+  const utileH = parcelleProfondeur * (1 - 2 * taux);
+
+  /* Rotation : le plus grand côté de la maquette suit le plus long côté de la
+     parcelle. `recalerMaquette` tourne **dans le sens horaire** ; l'angle d'un
+     côté se lit dans le sens trigonométrique, d'où les signes. */
+  let rotation = 0;
+  if (aligner) {
+    const angle = axeDeParcelle(pts);
+    if (angle !== null) {
+      const modelePortrait = mesures.profondeur > mesures.largeur;
+      rotation = modelePortrait ? 90 - angle : -angle;
+    }
+  }
+  /* Emprise de la maquette **après** rotation (boîte d'une boîte tournée), puis
+     échelle : c'est l'ordre qui garantit qu'elle tient vraiment dans la parcelle. */
+  const r = rotation * Math.PI / 180;
+  const c = Math.abs(Math.cos(r)), s = Math.abs(Math.sin(r));
+  const largeurTournee = mesures.largeur * c + mesures.profondeur * s;
+  const profondeurTournee = mesures.largeur * s + mesures.profondeur * c;
+  const echelle = Math.min(
+    largeurTournee > 0 ? utileW / largeurTournee : Infinity,
+    profondeurTournee > 0 ? utileH / profondeurTournee : Infinity
+  );
+  /* Rotation ramenée dans [0, 360) : la valeur affichée dans le champ doit se
+     lire d'un coup d'œil, sans signe négatif à interpréter. */
+  const rotationAffichee = ((rotation % 360) + 360) % 360;
+  return {
+    centre: [(minX + maxX) / 2, (minY + maxY) / 2],
+    /* quatre décimales : au-delà, le champ n'affiche plus qu'un bruit de
+       calcul (1,5085714285714285) sans gagner un millimètre sur le terrain */
+    echelle: Number.isFinite(echelle) && echelle > 0 ? Math.round(echelle * 1e4) / 1e4 : 1,
+    rotation: rotationAffichee,
+    largeur: largeurTournee,
+    profondeur: profondeurTournee,
+    parcelleLargeur, parcelleProfondeur
+  };
 }

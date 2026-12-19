@@ -21,7 +21,8 @@ import { soleilDeSite, legendeSoleil } from './soleil.mjs';
 import { modeleDeScene } from './modele3d.mjs';
 import { dxfMiseAuNet } from './export-dxf.mjs';
 import {
-  trianglesOBJ, trianglesGLB, mesurerMaquette, recalerMaquette, avertissementEchelle
+  trianglesOBJ, trianglesGLB, trianglesGLTF, trianglesDXF,
+  mesurerMaquette, recalerMaquette, calerSurParcelle, avertissementEchelle
 } from './maquette-importee.mjs';
 import { plancheVersPdf } from './pdf.mjs';
 import {
@@ -34,6 +35,9 @@ import {
   chercherLieux, plusProche, projeterSurCarte, inverserSurCarte,
   lireGeoJSON, lireProjet, ecrireProjet, lireExtrait
 } from './site.mjs';
+import { regleImpression } from './impression.mjs';
+import { decouperGeodata, fondGeo, fichiersGeodata } from './geodata.mjs';
+import { construireLot, lisezMoi, nomSûr, NOM_LOT } from './lot.mjs';
 
 const $ = selector => document.querySelector(selector);
 const $$ = selector => [...document.querySelectorAll(selector)];
@@ -518,11 +522,7 @@ async function importerFichier() {
 
   /* 0. maquette du projet : c'est un maillage, pas un projet — on la reconnaît
      à son extension avant d'essayer d'y lire du JSON. */
-  if (/\.(obj|glb)$/i.test(fichier.name)) { await importerMaquette(fichier); return; }
-  if (/\.gltf$/i.test(fichier.name)) {
-    etatImport('glTF texte (.gltf) non pris en charge : exportez en .glb depuis votre modeleur.');
-    return;
-  }
+  if (/\.(obj|glb|gltf|dxf)$/i.test(fichier.name)) { await importerMaquette(fichier); return; }
 
   /* 1. projet Mise au net */
   const projet = lireProjet(texte);
@@ -630,11 +630,32 @@ function empreinteDe(nom, triangles) {
 }
 
 async function importerMaquette(fichier) {
-  let lu;
+  const nom = fichier.name;
+  let lu, lecture = '';
   try {
-    lu = /\.glb$/i.test(fichier.name)
-      ? trianglesGLB(await fichier.arrayBuffer(), { fileName: fichier.name })
-      : trianglesOBJ(await fichier.text(), { fileName: fichier.name });
+    if (/\.glb$/i.test(nom)) {
+      lu = trianglesGLB(await fichier.arrayBuffer(), { fileName: nom });
+      lecture = 'glTF binaire';
+    } else if (/\.gltf$/i.test(nom)) {
+      lu = trianglesGLTF(await fichier.text(), { fileName: nom });
+      lecture = 'glTF texte (tampons embarqués)';
+    } else if (/\.dxf$/i.test(nom)) {
+      const extrusion = Number($('#man-mq-extrusion')?.value) || 3;
+      lu = trianglesDXF(await fichier.text(), { hauteur: extrusion, fileName: nom });
+      lecture = `DXF : ${lu.faces3d} face(s) 3D`
+        + (lu.polylignes
+          ? ` · ${lu.polylignes} contour(s) fermé(s) extrudé(s) à ${lu.hauteur} m`
+          : '')
+        + (lu.ignorees ? ` · ${lu.ignorees} entité(s) sans volume ignorée(s)` : '');
+      if (!lu.faces3d && !lu.polylignes) {
+        etatImport('DXF sans 3DFACE ni contour fermé : un plan DXF n’a pas de volume. '
+          + 'Exportez la maquette en OBJ ou GLB, ou dessinez des contours fermés et donnez-leur une hauteur.');
+        return;
+      }
+    } else {
+      lu = trianglesOBJ(await fichier.text(), { fileName: nom });
+      lecture = 'OBJ';
+    }
   } catch (error) {
     etatImport(`Maquette illisible : ${error.message}`);
     return;
@@ -643,6 +664,7 @@ async function importerMaquette(fichier) {
     etatImport('Maquette sans triangle exploitable : maillage vide, ou faces seulement (OBJ de points).');
     return;
   }
+  etat.maquetteLecture = lecture;
   etat.importeeBrute = lu.triangles;
   etat.importeeNom = fichier.name;
   const empreinte = empreinteDe(fichier.name, lu.triangles);
@@ -662,8 +684,9 @@ async function importerMaquette(fichier) {
     });
   }
   appliquerMaquette(memo
-    ? `Maquette « ${fichier.name} » reconnue : les réglages du projet sont réappliqués.`
-    : `Maquette « ${fichier.name} » lue : ${lu.triangles.length.toLocaleString('fr-FR')} triangles.`);
+    ? `Maquette « ${fichier.name} » reconnue (${lecture}) : les réglages du projet sont réappliqués.`
+    : `Maquette « ${fichier.name} » lue (${lecture}) : `
+      + `${lu.triangles.length.toLocaleString('fr-FR')} triangles.`);
 }
 
 /* Le recalage est la seule opération qui pose la maquette dans le site : il ne
@@ -706,6 +729,31 @@ function appliquerMaquette(prefixe = '') {
     + (etat.ctx ? '' : ' · chargez le site (étape 1) pour la voir sur la planche'));
   etatImport(prefixe || `Maquette « ${etat.maquetteInfo.nom} » recalée.`);
   if (etat.ctx) afficher();
+}
+
+/* Calage dans la parcelle : une échelle, une rotation et un centre proposés,
+   écrits dans les champs — donc corrigeables. Rien n'est appliqué en cachette. */
+function calerMaquetteSurParcelle() {
+  if (!etat.importeeBrute?.length) { etatImport('Importez d’abord une maquette.'); return; }
+  if (!Array.isArray(etat.parcelle) || etat.parcelle.length < 3) {
+    etatImport('Aucune parcelle : dessinez-la sur la planche (étape 3) ou importez un GeoJSON, '
+      + 'puis « Caler dans la parcelle » posera la maquette dedans.');
+    return;
+  }
+  const calage = calerSurParcelle(etat.importeeBrute, etat.parcelle, { marge: 0.06, aligner: true });
+  if (!calage) { etatImport('Calage impossible : parcelle sans surface exploitable.'); return; }
+  remplirChampsMaquette({
+    unite: calage.echelle,
+    hauteurCible: 0,
+    altitude: Number($('#man-mq-alt').value) || (etat.ctx ? Math.round(altitudeCentre(etat.ctx) ?? 0) : 0),
+    rotation: calage.rotation,
+    decalage: [0, 0],
+    centre: calage.centre
+  });
+  appliquerMaquette(`Calage dans la parcelle : ${Math.round(calage.parcelleLargeur)} × `
+    + `${Math.round(calage.parcelleProfondeur)} m, maquette à `
+    + `${(calage.largeur * calage.echelle).toFixed(1)} × ${(calage.profondeur * calage.echelle).toFixed(1)} m, `
+    + `rotation ${Math.round(calage.rotation)}°.`);
 }
 
 function retirerMaquette() {
@@ -815,6 +863,7 @@ function afficher() {
   const boite = $('#man-sheet');
   boite.hidden = false;
   boite.innerHTML = r.svg;
+  appliquerZoom();
   masquerComparaison();
   lierClics();
   statut(resume(r));
@@ -1084,6 +1133,59 @@ function quadrantDe(azimut) {
   return table.reduce((m, [a, nom]) => (ecart(azimut, a) < m[0] ? [ecart(azimut, a), nom] : m), [Infinity, 'nord'])[1];
 }
 
+/* ─────────────────────────── zoom de la planche ───────────────────────────
+   La planche est dessinée en millimètres de papier : à l'écran, un A0 réduit à
+   la largeur du panneau rend les textes du cartouche illisibles (2,5 mm ≈ 2 px).
+   Le zoom ne touche ni au SVG ni aux exports — il ne change que la taille
+   d'affichage, donc l'échelle du fichier reste 1 : N. */
+
+const ZOOM = { min: 0.2, max: 6, facteur: 1.25 };
+const bornerValeur = (v, min, max) => Math.max(min, Math.min(max, v));
+const zoom = { valeur: null, ajuste: true };     // null = ajuster à la largeur
+
+function largeurPanneau() {
+  const stage = $('.man-stage');
+  return Math.max(240, (stage?.clientWidth || 900) - 2);
+}
+
+/* Taille « réelle » de la feuille à l'écran : 1 mm papier = 96/25,4 px (CSS). */
+function largeurPapierPx() {
+  const [pw] = formatPapier($('#man-paper').value, $('#man-ori').value);
+  return pw * 96 / 25.4;
+}
+
+function appliquerZoom() {
+  const feuille = $('#man-sheet');
+  if (!feuille || !etat.dernier) return;
+  const naturelle = largeurPapierPx();
+  const largeur = zoom.ajuste
+    ? largeurPanneau()
+    : Math.round(naturelle * zoom.valeur);
+  feuille.style.width = `${largeur}px`;
+  const ratio = Math.round(100 * largeur / naturelle);
+  const [pw, ph] = formatPapier($('#man-paper').value, $('#man-ori').value);
+  const t = $('#man-zoom-state');
+  if (t) {
+    t.textContent = `${$('#man-paper').value} · ${pw} × ${ph} mm · affiché à ${ratio} %`
+      + (ratio < 100 ? ' de la taille réelle' : '');
+  }
+  feuille.dataset.zoom = String(ratio);
+}
+
+function zoomer(delta) {
+  if (!etat.dernier) return;
+  const actuel = zoom.ajuste ? largeurPanneau() / largeurPapierPx() : zoom.valeur;
+  zoom.valeur = bornerValeur(actuel * (delta > 0 ? ZOOM.facteur : 1 / ZOOM.facteur), ZOOM.min, ZOOM.max);
+  zoom.ajuste = false;
+  appliquerZoom();
+}
+
+function zoomerAjuste() {
+  zoom.ajuste = true;
+  zoom.valeur = null;
+  appliquerZoom();
+}
+
 /* ─────────────────────────── comparaison ─────────────────────────── */
 
 function masquerComparaison() {
@@ -1113,7 +1215,8 @@ function comparer() {
 /* ─────────────────────────── exports ─────────────────────────── */
 
 const IDS_EXPORTS = ['#man-dxf', '#man-dxf-coupe', '#man-svg', '#man-pdf', '#man-png', '#man-print',
-  '#man-obj', '#man-stl', '#man-ifc', '#man-geojson', '#man-projet'];
+  '#man-obj', '#man-stl', '#man-ifc', '#man-geojson', '#man-geo-cadastre', '#man-geo-fond',
+  '#man-lot', '#man-projet'];
 
 function activerExports(actif) {
   for (const id of IDS_EXPORTS) { const b = $(id); if (b) b.disabled = !actif; }
@@ -1284,7 +1387,138 @@ function exporterProjet() {
   }
 }
 
-function imprimer() { window.print(); }
+/* Géodonnées découpées : cadastre (parcelle), bâti, emprise, et le fond de
+   plan (voirie, eau, végétation, arbres, courbes). Le fichier « complet » reste
+   disponible à côté — l'un sert à ouvrir vite, l'autre à verser proprement. */
+function geodata() {
+  const m = maquette();
+  if (!m) return null;
+  const tout = geojsonMiseAuNet(etat.ctx, m, { parcelle: etat.parcelle, maquette: etat.maquetteInfo });
+  const sc = scene(etat.ctx, options());
+  return { tout, parts: decouperGeodata(tout.geojson), fond: fondGeo(etat.ctx, sc) };
+}
+
+function exporterGeodataCadastre() {
+  const g = geodata();
+  if (!g) return;
+  try {
+    const cadastre = g.parts.cadastre;
+    if (!cadastre.features.length) {
+      etatExport('Aucune parcelle dessinée : rien à verser au cadastre. Tracez-la sur la planche '
+        + '(étape 3) ou importez un GeoJSON, puis réexportez.');
+      return;
+    }
+    const texte = JSON.stringify(cadastre, null, 1);
+    telecharger(texte, nomFichier('cadastre', 'geojson'), 'application/geo+json');
+    etatExport(`GeoJSON cadastre écrit · ${cadastre.features.length} parcelle(s) en WGS84 · `
+      + 'contour saisi, aucune valeur juridique');
+  } catch (error) {
+    etatExport(`GeoJSON cadastre impossible : ${error.message}`);
+  }
+}
+
+function exporterGeodataFond() {
+  const g = geodata();
+  if (!g) return;
+  try {
+    const fond = g.fond;
+    if (!fond.features.length) {
+      etatExport('Fond vide : aucune voirie, eau, végétation, arbre ou courbe dans l’emprise '
+        + '(couches peut-être désactivées).');
+      return;
+    }
+    telecharger(JSON.stringify(fond, null, 1), nomFichier('fond', 'geojson'), 'application/geo+json');
+    const compte = fond.features.reduce((m, f) => {
+      const t = f.properties?.type || '?'; m[t] = (m[t] || 0) + 1; return m;
+    }, {});
+    etatExport('GeoJSON du fond écrit · ' + Object.entries(compte)
+      .map(([t, n]) => `${n.toLocaleString('fr-FR')} ${t}`).join(' · ') + ' · WGS84');
+  } catch (error) {
+    etatExport(`GeoJSON du fond impossible : ${error.message}`);
+  }
+}
+
+/* Le lot : un ZIP, les trois vues, le PDF, les DXF, les géodonnées, un
+   LISEZ-MOI. Les fichiers sont produits par les mêmes fonctions que les
+   exports unitaires — pas de second chemin qui pourrait diverger. */
+async function exporterLot() {
+  if (!etat.ctx || !etat.dernier) return;
+  try {
+    etatExport('Composition du lot…');
+    const o = options();
+    const papier = o.paper, orientation = o.orientation;
+    const vues = [['plan', o.style], ['axo', o.style], ['coupe', o.style]];
+    const fichiers = [];
+    const echelles = {};
+    for (const [vue, style] of vues) {
+      const r = renderPlanche(etat.ctx, { ...o, vue, style });
+      echelles[vue] = r.scale;
+      const base = `planche/${nomSûr(`${vue === 'axo' ? 'axonométrie' : vue}-${papier}-${style}`, vue)}`;
+      fichiers.push({ name: `${base}.svg`, data: r.svg, note: `vue ${vue}, format ${papier} ${orientation}` });
+    }
+    const pdf = plancheVersPdf(etat.dernier.svg, {
+      titre: titreCourant(),
+      auteur: [$('#man-author').value, $('#man-group').value].filter(Boolean).join(' · ')
+    });
+    fichiers.push({
+      name: `planche/planche-${papier}-${nomSûr(etat.vue)}.pdf`, data: pdf.pdf,
+      note: `PDF vectoriel, ${pdf.largeurMm} × ${pdf.hauteurMm} mm, ${pdf.chemins} tracés`
+    });
+
+    const dxf = dxfMiseAuNet(etat.ctx, {
+      couches: etat.couches, parcelle: etat.parcelle, boundary: [],
+      demiEmprise: demiEmprise(etat.ctx, o),
+      equidistance: Number($('#man-equi')?.value) || 0,
+      importee: etat.importee,
+      titre: `UrbaTrame - Mise au net - ${$('#man-place').value || ''}`
+    });
+    fichiers.push({ name: 'cao/plan.dxf', data: dxf.dxf, note: `DXF R12, ${dxf.entites} entités, calques ${dxf.calques.length}` });
+    const coupe = dxfCoupeMiseAuNet(etat.ctx, {
+      axe: etat.axe || axeParDefaut(etat.ctx, etat.parcelle),
+      hauteurBati: Number($('#man-hdef').value) || undefined,
+      titre: `UrbaTrame - Mise au net - ${$('#man-place').value || ''}`
+    });
+    fichiers.push({ name: 'cao/coupe.dxf', data: coupe.dxf, note: `profil, ${Math.round(coupe.longueur)} m` });
+
+    const g = geodata();
+    const geo = fichiersGeodata({ geojson: g.tout.geojson, fond: g.fond });
+    const notes = {
+      'geodata/cadastre.geojson': 'parcelle saisie — aucune valeur juridique',
+      'geodata/bati.geojson': 'bâti OpenStreetMap (ODbL)',
+      'geodata/emprise.geojson': 'emprise étudiée',
+      'geodata/maquette.geojson': 'maquette importée, triangles projetés',
+      'geodata/fond.geojson': 'voirie, eau, végétation, arbres, courbes'
+    };
+    for (const f of geo) fichiers.push({ name: f.name, data: f.texte, note: notes[f.name] || '' });
+
+    const lire = lisezMoi({
+      titre: titreCourant(), site: etat.ctx.siteName, lieu: $('#man-place').value,
+      papier, orientation, echelle: etat.dernier.scale,
+      vues: ['plan', 'axo', 'coupe'].map(v => ({ vue: v, nom: v === 'axo' ? 'axonométrie' : v })),
+      echelles, fichiers
+    });
+    const lot = construireLot({ fichiers, lisezMoi: lire });
+    telecharger(lot.bytes, `${NOM_LOT}-${nomSûr(etat.ctx.siteName || 'site')}-${papier}.zip`, 'application/zip');
+    etatExport(`Lot écrit · ${lot.noms.length} fichiers · ${(lot.octets / 1024).toFixed(0)} ko `
+      + `· ${papier} · vues 1 : ${echelles.plan || '—'} / ${echelles.axo || '—'} / ${echelles.coupe || '—'}`);
+  } catch (error) {
+    etatExport(error?.code === 'ZIP_WRITE_TOO_LARGE'
+      ? 'Lot trop lourd pour être produit d’un coup (plafond 40 Mo) : exportez les vues une à une.'
+      : `Lot impossible : ${error.message}`);
+  }
+}
+
+/* Impression : la page du pilote prend le format choisi, et la feuille y est
+   posée à sa taille réelle — sinon un A0 sortirait sur du A3. */
+function imprimer() {
+  if (!etat.dernier) return;
+  const papier = $('#man-paper').value, orientation = $('#man-ori').value;
+  const r = regleImpression(papier, orientation);
+  const feuille = $('#man-page-rule');
+  if (feuille) feuille.textContent = r.css;
+  statut(`Impression réglée sur ${papier} ${orientation} · ${r.largeur} × ${r.hauteur} mm.`);
+  setTimeout(() => window.print(), 60);
+}
 
 /* ─────────────────────────── câblage ─────────────────────────── */
 
@@ -1299,6 +1533,10 @@ for (const id of CHAMPS_MQ) {
 }
 $('#man-mq-apply')?.addEventListener('click', () => appliquerMaquette());
 $('#man-mq-remove')?.addEventListener('click', retirerMaquette);
+$('#man-mq-fit')?.addEventListener('click', calerMaquetteSurParcelle);
+$('#man-mq-extrusion')?.addEventListener('change', () => {
+  if (/\.dxf$/i.test(etat.importeeNom || '')) etatImport('Hauteur d’extrusion modifiée : réimportez le DXF pour l’appliquer.');
+});
 
 $('#man-search').addEventListener('input', surRecherche);
 $('#man-search').addEventListener('focus', chargerLieux);
@@ -1394,6 +1632,7 @@ for (const id of ['#man-paper', '#man-ori', '#man-scale', '#man-equi']) {
   $(id).addEventListener('change', () => {
     etat.maquette = null;
     /* un A2 paysage ne donne pas le même rectangle qu'un A3 portrait */
+    zoom.ajuste = true; zoom.valeur = null;   // nouveau format, nouveau cadrage d'écran
     majZone();
     if (etat.ctx) afficher();
   });
@@ -1435,6 +1674,13 @@ $('#man-ifc').addEventListener('click', exporterIFC);
 $('#man-geojson').addEventListener('click', exporterGeoJSON);
 $('#man-projet').addEventListener('click', exporterProjet);
 $('#man-print').addEventListener('click', imprimer);
+$('#man-lot').addEventListener('click', exporterLot);
+$('#man-geo-cadastre')?.addEventListener('click', exporterGeodataCadastre);
+$('#man-geo-fond')?.addEventListener('click', exporterGeodataFond);
+$('#man-zoom-in')?.addEventListener('click', () => zoomer(1));
+$('#man-zoom-out')?.addEventListener('click', () => zoomer(-1));
+$('#man-zoom-fit')?.addEventListener('click', zoomerAjuste);
+window.addEventListener('resize', () => { if (zoom.ajuste) appliquerZoom(); });
 document.addEventListener('keydown', e => { if (e.key === 'Escape') masquerComparaison(); });
 
 /* Le noyau graphique (engine.js) fournit les courbes de niveau : sans lui, on

@@ -269,3 +269,12 @@ base :
 Le point d'insertion est unique : `server/runtime.mjs` décide où vit l'état, et
 `server/licence.mjs` accepte déjà deux modes de session. Ajouter `database` ne
 demande pas de toucher aux renderers, à l'API ni au client.
+
+## En-têtes de sécurité
+
+Le bloc `headers` de `vercel.json` commence par la **politique de sécurité du
+contenu** et les en-têtes joints (`nosniff`, `Referrer-Policy`,
+`Permissions-Policy`, `X-Frame-Options`, `Strict-Transport-Security`). C'est une
+recopie de `server/security-headers.mjs` : Vercel ne lit pas de module ES, donc
+la copie est vérifiée par `test/security-headers.test.mjs`. Détail, mesures et
+limites dans [SECURITE-CSP.md](SECURITE-CSP.md).

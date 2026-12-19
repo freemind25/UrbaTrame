@@ -45,7 +45,7 @@ La couche **arbres** (sujets OSM et rangées échantillonnées tous les 7 m) est
 
 Les **ombres portées** sont calculées sur la **position réelle du soleil** pour le site (latitude, date, heure solaire — la fonction solaire de l’analyse de rue, pas un curseur), dessinées en un seul tracé fusionné sur le plan, posées sur le sol de l’axonométrie, et jamais exportées comme volumes ; le plan peut aussi être **tourné de 0 à 359°**, la rose des vents et le calcul d’échelle suivant.
 
-Une **maquette du projet** (OBJ ou GLB, faite dans SketchUp, Rhino, Blender ou exportée de Revit en glTF) s’importe et se **recale dans le site** : l’échelle n’est pas devinée mais décidée (facteur d’unité ou hauteur visée), avec altitude de base, rotation, centre et décalage ; la planche écrit l’échelle retenue au cartouche, et la maquette suit dans le plan, l’axonométrie, le DXF (calque `MAQUETTE`), l’OBJ, le STL, l’IFC (`IFCTRIANGULATEDFACESET`) et le GeoJSON.
+Une **maquette du projet** (OBJ, GLB, glTF texte ou DXF, faite dans SketchUp, Rhino, Blender ou exportée de Revit en glTF) s’importe et se **recale dans le site** : l’échelle n’est pas devinée mais décidée (facteur d’unité ou hauteur visée), avec altitude de base, rotation, centre et décalage — ou d’un clic **« Caler dans la parcelle »**, qui propose l’échelle, la rotation et le centre pour que la maquette tienne dans la parcelle dessinée ; en DXF, les faces 3D sont lues telles quelles et les contours fermés extrudés sur la hauteur choisie ; la planche écrit l’échelle retenue au cartouche, et la maquette suit dans le plan, l’axonométrie, le DXF (calque `MAQUETTE`), l’OBJ, le STL, l’IFC (`IFCTRIANGULATEDFACESET`) et le GeoJSON.
 
 Le lieu se choisit sans dépendre d’un service : **recherche parmi 8 334 localités** d’Algérie (GeoNames, wilaya et population, accents ignorés), **clic sur la carte du pays** (geoBoundaries), coordonnées saisies ou géolocalisation du navigateur. Un **GeoJSON** de parcelle, un **projet Mise au net** ou un **extrait Altiplan** s’importent et se replacent sur la planche ; l’anneau fermé est rouvert pour que la surface soit juste.
 
@@ -83,6 +83,8 @@ L’analyse reste locale par défaut. L’aide IA est facultative et nécessite 
 | Coupe de terrain | DXF, SVG, PNG |
 | Maquette 3D du terrain et des éléments cartographiés | OBJ, STL, aperçu PNG |
 | Volumes 3D conceptuels | SVG, OBJ, STL |
+| Mise au net — planche | **A4 à A0**, paysage ou portrait ; PDF vectoriel au format exact, **impression au format choisi**, SVG pour Illustrator, PNG 300 dpi, **lot complet en ZIP** (trois vues, PDF, DXF, géodonnées, LISEZ-MOI) |
+| Mise au net — géodonnées | GeoJSON complet, **cadastre** (parcelle seule), **fond de plan** (voirie, eau, végétation, arbres, courbes) |
 
 Les exports topographiques peuvent être exprimés en mètres locaux ou géoréférencés en UTM WGS 84. Les analyses et les livrables peuvent être consultés dans les logiciels compatibles avec ces formats, notamment les outils de DAO/CAO.
 
@@ -111,6 +113,10 @@ Les parcelles ne sont affichées que si leurs limites sont présentes dans OpenS
 
 L’exemple intégré d’El Khroub permet de découvrir les analyses et les exports. Dans la configuration actuelle, les **46 analyses sont accessibles sans compte, code de licence ni quota**.
 
+## Sécurité
+
+Les pages partent avec une **politique de sécurité du contenu** (CSP) bloquante : scripts limités à l’origine du site (aucun script en ligne, aucun `eval`, permission WebAssembly seule), `object-src 'none'`, `base-uri` verrouillé, cadrage interdit hors du site, plus `nosniff`, `Referrer-Policy` et une `Permissions-Policy` qui coupe caméra, micro, paiement, USB, série et HID. Les aperçus Vercel gardent leur outil de commentaires. La politique, les mesures page par page et ce qu’elle ne protège **pas** sont dans [docs/SECURITE-CSP.md](docs/SECURITE-CSP.md).
+
 ## Documentation
 
 - [Rapport de présentation](docs/UrbaTrame_Rapport_de_presentation.docx) · [Notice d’utilisation](docs/UrbaTrame_Notice_d_utilisation.docx)
@@ -120,7 +126,7 @@ L’exemple intégré d’El Khroub permet de découvrir les analyses et les exp
 - [Visualisation 3D](docs/VUE3D.md) · [Comparaison fonctionnelle archiMap](docs/ANALYSE-ARCHIMAP.md)
 - [Données, sources et attribution](docs/DONNEES.md)
 - [API](docs/API.md)
-- [Déploiement](docs/DEPLOIEMENT.md) · [Vercel](docs/VERCEL.md)
+- [Déploiement](docs/DEPLOIEMENT.md) · [Vercel](docs/VERCEL.md) · [Sécurité du contenu (CSP)](docs/SECURITE-CSP.md)
 
 ## Licence
 

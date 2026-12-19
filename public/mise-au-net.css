@@ -73,7 +73,14 @@ details.man-sub code{font-size:11px;background:#F1EEE7;padding:0 3px;border-radi
 .man-bar{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
 .man-bar .man-btn-primary{width:auto}
 .man-sheet{background:#fff;border:1px solid var(--border);box-shadow:0 16px 34px rgba(21,62,61,.10);
-  border-radius:3px;overflow:hidden}
+  border-radius:3px;overflow:hidden;max-width:none}
+
+/* Le zoom change la largeur d'affichage de la feuille ; le SVG la suit. Le
+   panneau défile donc horizontalement au-delà de l'ajustement, et un A0 posé
+   à 100 % reste lisible au lieu d'être réduit à une vignette. */
+.man-stage{overflow:auto}
+.man-zoom{display:flex;align-items:center;gap:6px;margin:0 0 6px;flex-wrap:wrap}
+.man-zoom .man-hint{margin:0}
 .man-sheet svg{display:block;width:100%;height:auto}
 .man-empty{margin:0;padding:64px 24px;text-align:center;color:var(--muted-foreground);font-size:14px;
   border:1px dashed var(--border);border-radius:3px}
@@ -108,12 +115,14 @@ details.man-sub code{font-size:11px;background:#F1EEE7;padding:0 3px;border-radi
   .man-col-right{border-left:0;border-top:1px solid var(--border)}
   .man-compare{grid-template-columns:1fr}
 }
+/* L'impression ne fixe plus le format ici : `impression.mjs` écrit la règle
+   @page au format choisi (A4 → A0) juste avant window.print(), et pose la
+   feuille à sa taille réelle. Un @page en dur ici écrasait A1 et A0. */
 @media print{
-  .man-top,.man-col,.man-bar,.man-toast{display:none!important}
+  .man-top,.man-col,.man-bar,.man-toast,.man-zoom{display:none!important}
   .man-wrap{display:block;min-height:0}
-  .man-stage{padding:0;background:none}
-  .man-sheet{border:0;box-shadow:none}
-  @page{size:A3 landscape;margin:0}
+  .man-stage{padding:0;background:none;overflow:visible}
+  .man-sheet{border:0;box-shadow:none;border-radius:0}
 }
 
 /* ───────────────────────── v2 : lieu, import, vues, exports ───────────────────────── */

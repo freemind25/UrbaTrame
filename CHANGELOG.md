@@ -5,6 +5,38 @@ versionnage [SemVer](https://semver.org/lang/fr/).
 
 ## [Non publié]
 
+### Ajouté — « Mise au net » : formats A2, A1 et A0 (voir et imprimer), lot ZIP, géodonnées
+
+Trois manques de la planche, corrigés et mesurés.
+
+- **Imprimer au format, pas en A3.** La feuille de style portait `@page{size:A3 landscape}` en dur : imprimer un A1 ou un A0 sortait sur du A3 et l'échelle du cartouche devenait fausse sur le papier. `impression.mjs` réécrit maintenant la règle `@page` **au format choisi** avant `window.print()`, pose la feuille en millimètres réels et annule la marge par défaut du navigateur — sans quoi la planche débordait d'une page. Mesuré au navigateur (`page.pdf(prefer_css_page_size)`) : **A4 → 1 page 297 × 209,9 mm · A1 → 1 page 841 × 594,1 mm · A0 → 1 page 1 188,9 × 841 mm**.
+- **Voir les grands formats.** La planche s'affichait toujours à la largeur du panneau : un A0 réduit à 19 % rendait le cartouche illisible. Barre de **zoom** (`−`, `Ajuster`, `+`) avec la mention « affiché à N % de la taille réelle » et défilement du panneau ; le zoom ne change ni le SVG ni les exports, donc l'échelle du fichier reste 1 : N. Mesuré : A1 → 30 % ajusté, 220 % au maximum utile ; **A0 → 100 % en sept clics**, plan lisible au trait.
+- **Lot complet (ZIP)** : un seul fichier qui contient les **trois vues** en SVG (plan, axonométrie, coupe), le **PDF vectoriel**, les **deux DXF**, les **géodonnées découpées** et un `LISEZ-MOI.txt` (format, échelles par vue, sources, réserves : parcelle sans valeur juridique, hauteurs en partie estimées, attribution ODbL). Réutilise l'écrivain ZIP existant (sans compression) ; archive lue par `unzip`, Finder, PowerShell et Python `zipfile`.
+- **SVG nommé pour Illustrator** : le SVG unitaire était déjà propre (attributs de présentation, aucune feuille de style, aucun filtre, pas de police incorporée) — c'est maintenant écrit et vérifié, et le bouton le dit.
+- **Géodonnées « cadastre et maps »** : deux exports séparés — `GeoJSON cadastre` (la seule parcelle saisie, avec `valide_juridiquement: false`) et `GeoJSON fond de plan` (voirie avec largeur appliquée, classe et nom, eau, végétation, arbres, courbes de niveau), ce qui est **dessiné**, ni plus ni moins, en WGS84. Le fichier « complet » reste disponible à côté.
+- **Défaut trouvé en vérifiant, et corrigé** : les géodonnées du lot portaient leur contenu sous `texte` au lieu de `data` et **disparaissaient du ZIP sans un mot**, tout en restant annoncées dans le LISEZ-MOI. `construireLot` refuse désormais une entrée sans données (`LOT_ENTREE_INVALIDE`) au lieu de la filtrer en silence ; deux tests couvrent ce cas.
+- **13 tests de plus** (`test/mise-au-net-lot.test.mjs`) : les cinq formats dans les deux sens, annulation de la marge d'impression, absence de `@page` en dur, nommage des fichiers, contenu et signature du ZIP, refus des entrées invalides et des lots trop lourds, texte du LISEZ-MOI, découpage des géodonnées, attributs et bornes WGS84 du fond. Suite complète à **1 179 tests**.
+- Vérifié au navigateur : lot de **11 fichiers / 3,6 Mo** relu avec Python `zipfile` (intégrité OK), PDF A1 de l'axonométrie (841 × 594 mm, 13 223 tracés), 0 erreur JS.
+
+### Sécurité — politique de sécurité du contenu (CSP) posée et mesurée
+
+Traite le constat **UT-SEC-04** de l'audit du 18/10/2026 (« en-têtes de sécurité de navigateur incomplets »), en bloquant dès le premier déploiement : la politique a été mesurée avant d'être posée (inventaire statique, puis console de chaque page), pas seulement proposée.
+
+- **Une seule source**, `server/security-headers.mjs`, appliquée par le serveur Node (`server/http.mjs`, fichiers statiques **et** réponses JSON) et recopiée dans le bloc `headers` de `vercel.json` ; **6 tests** (`test/security-headers.test.mjs`) comparent les deux textes caractère par caractère et vérifient que les garde-fous n'ont pas été retirés.
+- **`script-src 'self'` sans `'unsafe-inline'` ni `'unsafe-eval'`** : c'est possible parce que les 10 pages ne contiennent **aucun** `<script>` en ligne, aucun `on*=`, aucun `eval`, et que les trois scripts créés à l'exécution sont same-origin. `'wasm-unsafe-eval'` reste, pour SQLite/WASM (`vendor/sql.js`) et Terrio — vérifié : `SELECT 42` passe, et aucune permission d'exécution JS n'est accordée.
+- **`object-src 'none'`, `base-uri 'self'`, `form-action 'self'`, `frame-ancestors 'self'`**, plus `nosniff`, `Referrer-Policy`, `Permissions-Policy` (caméra, micro, paiement, USB, série, HID coupés) et `X-Frame-Options`. HSTS sur Vercel seulement.
+- **Aperçus Vercel préservés** : `https://vercel.live` est autorisé pour les scripts, les connexions et les cadres — sans quoi l'outil de commentaires des aperçus disparaît. Réserve honnête : cet outil ne s'injecte que dans une session identifiée Vercel ; la mesure Playwright anonyme ne l'a donc pas vu s'exécuter, elle a seulement vérifié qu'il n'est pas bloqué.
+- **Mesures** : 10 pages chargées sous CSP bloquante → **0 violation, 0 requête échouée**, sur le serveur local **et sur l'aperçu Vercel** (en-têtes servis par Vercel, parcours Mise au net complet : DXF, calage, PDF A3 de 1 345 tracés, 0 `pageerror`) ; sonde active → script same-origin chargé, WASM `ok 42`, Worker créé, tuile OSM autorisée, **image vers un hôte non autorisé bloquée**, `fetch` same-origin et `fetch(blob:)` OK. Deux réglages ajoutés **après** mesure : `blob:`/`data:` dans `connect-src` (la relecture d'un export échouait) et `vercel.live`.
+- Ce que la politique ne fait pas est écrit : `connect-src` laisse passer `https:`/`wss:` parce que l'atelier S5 accepte un endpoint LLM saisi par l'utilisateur et que les miroirs Overpass changent sans redéploiement. Détail et tableau des mesures dans `docs/SECURITE-CSP.md`.
+
+### Ajouté — « Mise au net » : DXF et glTF texte en entrée, calage dans la parcelle
+
+- **DXF en entrée.** Deux écritures seulement portent de la 3D dans un DXF, et ce sont elles qui entrent : les **`3DFACE`** (le maillage tel qu'exporté par SketchUp, AutoCAD ou ArchiCAD, altitude comprise) et les **contours fermés** — polylignes `LWPOLYLINE`/`POLYLINE` — **extrudés** sur une hauteur indiquée dans le panneau, parce qu'un DXF de plan ne porte aucune hauteur de bâtiment. Le reste (lignes ouvertes, points, textes) ne fait pas une maquette : c'est compté et annoncé, jamais extrudé au hasard. `parseDxfText` a été **étendu sans être réécrit** : il conserve l'altitude (code 38 d'une polyligne, code 30 d'un sommet) et lit les `3DFACE`, qu'il jetait.
+- **glTF texte (`.gltf`) à tampons embarqués** — l'écriture « Embedded » de Blender et des convertisseurs en ligne. Le cœur glTF (document + bloc binaire) est partagé avec le GLB (`trianglesDeDocument`), donc un `.gltf` et un `.glb` du même modèle donnent exactement les mêmes triangles. Un `.gltf` qui renvoie à des `.bin` externes est refusé avec le conseil d'exporter en `.glb`.
+- **Caler dans la parcelle** : un bouton calcule une échelle, une rotation et un centre pour que la maquette **tienne dans la parcelle dessinée ou importée** (marge 6 %), son plus grand côté suivant le plus long côté de la parcelle. Ce sont des **propositions écrites dans les champs**, donc corrigeables — la planche continue d'écrire l'échelle retenue. Sans parcelle, le bouton le dit au lieu de deviner.
+- **12 tests de plus** (`test/mise-au-net.test.mjs` : 149) : lecture d'une `3DFACE` à quatre coins dont le dernier répète le troisième, altitude d'une polyligne, extrusion, entités sans volume, DXF sans volume refusé, `.gltf` embedded et `.gltf` externe refusé, équivalence `.gltf`/`.glb`, axe de parcelle, calage (marge, parcelle allongée nord-sud, maquette en portrait, cas impossibles). Suite complète à **1 160 tests**.
+- Vérifié au navigateur : `vol.gltf` → 12 triangles, 40 × 24 × 12 m ; `ilot.dxf` → 1 face 3D + 1 contour extrudé à 9 m, 70 × 20 × 9 m ; parcelle GeoJSON de 120 × 90 m → **calage à 105,6 × 30,2 m, rotation 0°**, maquette dessinée dans la parcelle et reprise dans le PDF (1 345 tracés) ; 0 erreur JS.
+
 ### Corrigé — « Mise au net » : la zone d'étude se choisit (et existe même sans réseau)
 
 Signalé en usage : après une recherche de localité, impossible de choisir le périmètre étudié. Deux causes, toutes deux réelles.
@@ -52,8 +84,7 @@ l'éditeur ; seuls les manques qui ont un sens en Algérie ont été repris.
 
 ### Reste à faire, dit franchement
 
-- **DXF en entrée** pour une maquette : le lecteur DXF du dépôt existe (`parseDxfText`), mais un DXF de plan n'est pas un maillage — il faudrait extruder des polylignes fermées, avec une hauteur que le fichier ne porte pas. Non repris.
-- **IFC en entrée**, **glTF texte** (`.gltf`) et **Rhino `.3dm`** : hors de portée ou sans lecteur (voir `docs/MISE-AU-NET.md`).
+- **IFC en entrée** et **Rhino `.3dm`** : hors de portée ou sans lecteur (voir `docs/MISE-AU-NET.md`). Un **maillage polyface DXF** (POLYLINE 64) et les **blocs** DXF ne sont pas encore lus.
 - **Géoréférencement d'une maquette importée** : l'échelle et la position sont décidées par l'utilisateur ; rien ne les déduit d'un fichier.
 - **Cadastre, orthophoto** : sans donnée disponible en Algérie (voir `docs/MISE-AU-NET.md`).
 

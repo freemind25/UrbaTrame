@@ -4,6 +4,7 @@ import fsp from 'node:fs/promises';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import zlib from 'node:zlib';
+import { securityHeaders } from './security-headers.mjs';
 
 export const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -41,6 +42,7 @@ export function send(res, code, body, type = 'application/json; charset=utf-8', 
     'X-EM-Trace': TRACE,
     'X-Content-Type-Options': 'nosniff',
     'Cache-Control': 'no-store',
+    ...securityHeaders(),
     ...extra
   });
   res.end(payload);
@@ -112,7 +114,8 @@ export async function serveStatic(req, res, urlPath, publicDir) {
       'X-EM-Trace': TRACE,
       'Access-Control-Allow-Origin': '*',
       'Cache-Control': cacheControlFor(urlPath, ext),
-      'Vary': 'Accept-Encoding'
+      'Vary': 'Accept-Encoding',
+      ...securityHeaders()
     };
     if (encoding) headers['Content-Encoding'] = encoding;
     res.writeHead(200, headers);
