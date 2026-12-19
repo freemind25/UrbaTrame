@@ -12,7 +12,10 @@
    extrait Altiplan. */
 
 import { normaliser } from '../atelier/osm-data.mjs';
-import { renderPlanche, scene, axeParDefaut, STYLES, MARGIN, formatPapier } from './planche.mjs';
+import {
+  renderPlanche, scene, axeParDefaut, STYLES, MARGIN, formatPapier,
+  demiEmprise, dimensionsEmprise, altitudeCentre, formeEmprise
+} from './planche.mjs';
 import { modeleDeScene } from './modele3d.mjs';
 import { dxfMiseAuNet } from './export-dxf.mjs';
 import {
@@ -50,7 +53,10 @@ const etat = {
   ctx: null,
   vue: 'plan',
   style: 'site',
-  couches: { bati: true, voirie: true, eau: true, vegetation: true, courbes: true, equipements: false },
+  couches: {
+    bati: true, voirie: true, eau: true, vegetation: true,
+    courbes: true, arbres: true, equipements: false
+  },
   etiquettes: false,
   parcelle: [],
   axe: null,
@@ -129,7 +135,7 @@ function contexteDepuis({ lat, lon, radius, shape, name, elements, terrain }) {
   return {
     sLat: lat, sLng: lon, curR: radius,
     siteName: name || 'Emprise personnalisée',
-    shape: shape === 'square' ? 'square' : 'circle',
+    shape: formeEmprise({ shape }),
     D: normaliser(elements || []),
     terrain: terrain || null,
     lang: 'fr'
@@ -185,7 +191,7 @@ async function chargerSite() {
   if (etat.charger) return;
   const lat = Number($('#man-lat').value), lon = Number($('#man-lon').value);
   const radius = Math.max(150, Math.min(1500, Number($('#man-radius').value) || 600));
-  const shape = $('#man-shape').value === 'square' ? 'square' : 'circle';
+  const shape = formeEmprise({ shape: $('#man-shape').value });
   if (!Number.isFinite(lat) || !Number.isFinite(lon)) { etatSite('Coordonnées invalides.'); return; }
   etat.charger = true;
   etatSite('Interrogation des services cartographiques…');
@@ -193,7 +199,10 @@ async function chargerSite() {
     const r = await fetch('/api/atelier/extract', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        lat, lon, radius, include: ['buildings', 'roads', 'landuse', 'water', 'parcels'],
+        lat, lon, radius,
+        /* `trees` fait partie de la demande : sans lui le serveur ne descend
+           jamais les arbres, et la couche restait vide par construction. */
+        include: ['buildings', 'roads', 'landuse', 'water', 'trees', 'parcels'],
         terrain: true, terrainN: 24
       })
     });
@@ -447,7 +456,9 @@ function options() {
     orientation: $('#man-ori').value,
     scale: scale === 'auto' ? 'auto' : Number(scale),
     couches: etat.couches,
+    arbres: etat.couches.arbres !== false,
     equipements: etat.couches.equipements,
+    equidistance: Number($('#man-equi')?.value) || 0,
     etiquettesCourbes: etat.etiquettes,
     parcelle: etat.parcelle,
     axe: etat.montrerAxe ? etat.axe : null,
@@ -503,7 +514,19 @@ function afficher() {
   lierClics();
   statut(resume(r));
   majStats(r.stats);
+  majArbres(r.stats);
   majCursor();
+}
+
+/* Ce que la couche « arbres » contient réellement — souvent rien, et le dire
+   vaut mieux que laisser croire à une couche vide par oubli. */
+function majArbres(stats) {
+  const t = $('#man-trees');
+  if (!t) return;
+  const n = Number(stats?.arbres) || 0;
+  t.textContent = n
+    ? `${n.toLocaleString('fr-FR')} sur l’emprise`
+    : 'aucun arbre tagué ici (OpenStreetMap)';
 }
 
 function resume(r) {
@@ -516,11 +539,14 @@ function resume(r) {
     return `Axonométrie · 1 : ${r.scale}${r.auto ? ' (auto)' : ''} · `
       + `${r.maquette.batiments} volumes · ${r.maquette.estimees} hauteurs estimées`;
   }
+  const [ew, eh] = r.empriseEtudiee || [emprise, emprise];
+  const forme = r.forme === 'rect' ? `rectangle ${Math.round(ew)} × ${Math.round(eh)} m`
+    : r.forme === 'square' ? `carré ${emprise} m` : `emprise ${emprise} m`;
   return `1 : ${r.scale}${r.auto ? ' (auto)' : ''} · `
     + (r.couvre
-      ? `toute l’emprise (${emprise} m) tient dans la planche`
+      ? `${forme} : toute l’emprise tient dans la planche`
       : `cadrage partiel : ${Math.round(r.emprise[0])} × ${Math.round(r.emprise[1])} m dessinés `
-        + `sur une emprise de ${emprise} m`);
+        + `sur ${forme}`);
 }
 
 function majStats(s) {
@@ -532,10 +558,16 @@ function majStats(s) {
     lignes.push(['bâtiments traversés', s.coupe.bati]);
   } else {
     lignes.push(['bâtiments', s.batiments.toLocaleString('fr-FR')]);
+    lignes.push(['arbres', s.arbres === undefined ? '—' : s.arbres.toLocaleString('fr-FR')]);
     lignes.push(['emprise bâtie', `${(s.empriseBatie / 10000).toLocaleString('fr-FR', { maximumFractionDigits: 1 })} ha`]);
     lignes.push(['voirie', `${(s.voirie / 1000).toLocaleString('fr-FR', { maximumFractionDigits: 1 })} km`]);
     lignes.push(['altitudes', s.altitudes.min === null ? '—' : `${Math.round(s.altitudes.min)} – ${Math.round(s.altitudes.max)} m`]);
     lignes.push(['hauteurs taguées', `${s.hauteurs}/${s.batiments}`]);
+    if (etat.ctx) {
+      const z = altitudeCentre(etat.ctx);
+      lignes.push(['centre', `${etat.ctx.sLat.toFixed(5)} N · ${etat.ctx.sLng.toFixed(5)} E`]);
+      lignes.push(['altitude au centre', z === null ? '—' : `${Math.round(z)} m`]);
+    }
     if (s.estimees !== undefined) lignes.push(['hauteurs estimées', `${s.estimees}/${s.batiments}`]);
     lignes.push(['parcelle', s.parcelle === null ? '—' : `${Math.round(s.parcelle).toLocaleString('fr-FR')} m²`]);
   }
@@ -624,6 +656,7 @@ function lierClics() {
   const svg = $('#man-sheet svg');
   if (!svg) return;
   majCursor();
+  lierOrbite(svg);
   svg.addEventListener('click', evenement => {
     if (!etat.dessinParcelle && !etat.dessinAxe) return;
     const point = pointLocalDepuisClic(svg, evenement);
@@ -647,6 +680,79 @@ function lierClics() {
       statut('Premier point posé — cliquez le second point de l’axe.');
     }
   });
+}
+
+/* ─────────────────────────── orbite de la maquette ─────────────────────────── */
+
+/* Glisser dans l'axonométrie tourne la maquette : l'horizontale change
+   l'azimut, la verticale la hauteur de vue — comme « Open 3D preview » chez
+   Mapsta. Pendant le geste, on ne recompose pas la planche (1 000 volumes
+   extrudés coûtent ~1,5 s) : le dessin pivote à l'écran, puis la planche est
+   recalculée au relâchement. */
+function majQuadrants() {
+  const az = Number($('#man-azimut').value);
+  $$('#man-quadrants .man-chip').forEach(b => {
+    const on = Math.abs(Number(b.dataset.azimut) - az) < 1;
+    b.classList.toggle('on', on);
+    b.setAttribute('aria-pressed', on ? 'true' : 'false');
+  });
+}
+
+function lierOrbite(svg) {
+  if (!svg || etat.vue !== 'axo' || etat.dessinParcelle || etat.dessinAxe) return;
+  const groupe = svg.querySelector('#man-axon');
+  let depart = null;
+  const [pw, ph] = formatPapier($('#man-paper').value, $('#man-ori').value);
+  const cx = pw / 2, cy = ph / 2;
+  const borner = (v, min, max) => Math.max(min, Math.min(max, v));
+
+  svg.addEventListener('pointerdown', evenement => {
+    if (evenement.button !== 0) return;
+    depart = {
+      x: evenement.clientX, y: evenement.clientY,
+      az: Number($('#man-azimut').value) || 45,
+      el: Number($('#man-elevation').value) || 35
+    };
+    try { svg.setPointerCapture(evenement.pointerId); } catch { /* pointeur déjà capturé */ }
+    svg.style.cursor = 'grabbing';
+  });
+
+  svg.addEventListener('pointermove', evenement => {
+    if (!depart) return;
+    const dx = evenement.clientX - depart.x;
+    const dy = evenement.clientY - depart.y;
+    if (groupe) groupe.setAttribute('transform', `rotate(${(dx * 0.25).toFixed(2)} ${n1Mm(cx)} ${n1Mm(cy)})`);
+    evenement.preventDefault?.();
+  });
+
+  const relacher = evenement => {
+    if (!depart) return;
+    const dx = evenement.clientX - depart.x;
+    const dy = evenement.clientY - depart.y;
+    const az = Math.round(((depart.az - dx * 0.4) % 360 + 360) % 360);
+    const el = Math.round(borner(depart.el + dy * 0.2, 5, 85));
+    depart = null;
+    if (groupe) groupe.removeAttribute('transform');
+    svg.style.cursor = 'grab';
+    if (Math.abs(dx) < 2 && Math.abs(dy) < 2) return;
+    $('#man-azimut').value = az;
+    $('#man-elevation').value = el;
+    majQuadrants();
+    afficher();
+    statut(`Maquette tournée depuis ${quadrantDe(az)} · azimut ${az}°, hauteur ${el}°.`);
+  };
+  svg.addEventListener('pointerup', relacher);
+  svg.addEventListener('pointercancel', () => { depart = null; if (groupe) groupe.removeAttribute('transform'); });
+  if (!svg.style.cursor) svg.style.cursor = 'grab';
+}
+
+const n1Mm = v => Math.round(v * 10) / 10;
+
+/* Quadrant le plus proche d'un azimut — pour nommer ce qu'on vient de faire. */
+function quadrantDe(azimut) {
+  const table = [[45, 'nord-est'], [135, 'nord-ouest'], [225, 'sud-ouest'], [315, 'sud-est']];
+  const ecart = (a, b) => Math.min(Math.abs(a - b), 360 - Math.abs(a - b));
+  return table.reduce((m, [a, nom]) => (ecart(azimut, a) < m[0] ? [ecart(azimut, a), nom] : m), [Infinity, 'nord'])[1];
 }
 
 /* ─────────────────────────── comparaison ─────────────────────────── */
@@ -691,8 +797,15 @@ function maquette() {
   const signature = `${etat.ctx.sLat}|${etat.ctx.sLng}|${etat.ctx.curR}|${etat.ctx.shape}|`
     + `${etat.ctx.D.build?.length}|${$('#man-hdef').value}`;
   if (etat.maquette && etat.maquettePour === signature) return etat.maquette;
-  const sc = scene(etat.ctx, { couches: etat.couches });
-  etat.maquette = modeleDeScene(sc, etat.ctx, { hauteurBati: Number($('#man-hdef').value) || undefined });
+  const sc = scene(etat.ctx, {
+    couches: etat.couches,
+    paper: $('#man-paper').value, orientation: $('#man-ori').value,
+    equidistance: Number($('#man-equi')?.value) || 0
+  });
+  etat.maquette = modeleDeScene(sc, etat.ctx, {
+    hauteurBati: Number($('#man-hdef').value) || undefined,
+    arbres: etat.couches.arbres !== false
+  });
   etat.maquettePour = signature;
   return etat.maquette;
 }
@@ -702,6 +815,8 @@ function exporterDXF() {
   try {
     const r = dxfMiseAuNet(etat.ctx, {
       couches: etat.couches, parcelle: etat.parcelle, boundary: [],
+      demiEmprise: demiEmprise(etat.ctx, options()),
+      equidistance: Number($('#man-equi')?.value) || 0,
       titre: `UrbaTrame - Mise au net - ${$('#man-place').value || ''}`
     });
     telecharger(r.dxf, nomFichier(etat.style, 'dxf'), 'application/dxf');
@@ -748,10 +863,10 @@ function exporterOBJ() {
   const m = maquette();
   if (!m) return;
   try {
-    const r = objMiseAuNet(etat.ctx, m);
+    const r = objMiseAuNet(etat.ctx, m, { arbres: etat.couches.arbres !== false });
     telecharger(r.obj, nomFichier('maquette', 'obj'), 'text/plain');
     etatExport(`OBJ écrit · ${r.sommets.toLocaleString('fr-FR')} sommets · ${r.faces.toLocaleString('fr-FR')} faces `
-      + `· ${m.stats.batiments} constructions · altitudes absolues`);
+      + `· ${m.stats.batiments} constructions · ${r.arbres} arbre(s) · altitudes absolues`);
   } catch (error) {
     etatExport(`OBJ impossible : ${error.message}`);
   }
@@ -761,7 +876,7 @@ function exporterSTL() {
   const m = maquette();
   if (!m) return;
   try {
-    const r = stlMiseAuNet(etat.ctx, m);
+    const r = stlMiseAuNet(etat.ctx, m, { arbres: etat.couches.arbres !== false });
     telecharger(r.stl, nomFichier('maquette', 'stl'), 'model/stl');
     etatExport(`STL écrit · ${r.facettes.toLocaleString('fr-FR')} facettes`);
   } catch (error) {
@@ -838,6 +953,16 @@ $$('#man-views .man-chip').forEach(bouton => {
   bouton.addEventListener('click', () => choisirVue(bouton.dataset.vue));
 });
 
+/* Quatre quadrants isométriques : un clic donne le point de vue, l'azimut
+   libre reste saisissable au clavier. */
+$$('#man-quadrants .man-chip').forEach(bouton => {
+  bouton.addEventListener('click', () => {
+    $('#man-azimut').value = bouton.dataset.azimut;
+    majQuadrants();
+    if (etat.ctx) afficher();
+  });
+});
+
 $('#man-axe-draw').addEventListener('click', () => {
   if (etat.vue !== 'plan') { choisirVue('plan'); }
   etat.dessinAxe = !etat.dessinAxe;
@@ -860,6 +985,7 @@ $('#man-axe-reset').addEventListener('click', () => {
 for (const id of ['#man-exag', '#man-hdef', '#man-azimut', '#man-elevation']) {
   $(id).addEventListener('change', () => {
     etat.maquette = null;
+    if (id === '#man-azimut') majQuadrants();
     if (etat.ctx) afficher();
   });
 }
@@ -898,9 +1024,19 @@ $('#man-labels').addEventListener('click', () => {
   $('#man-labels').classList.toggle('on', etat.etiquettes);
   afficher();
 });
-for (const id of ['#man-paper', '#man-ori', '#man-scale']) {
-  $(id).addEventListener('change', afficher);
+for (const id of ['#man-paper', '#man-ori', '#man-scale', '#man-equi']) {
+  $(id).addEventListener('change', () => {
+    etat.maquette = null;
+    if (etat.ctx) afficher();
+  });
 }
+/* Changer la forme de l'emprise ne demande pas de nouvelles données : le
+   rectangle reste à l'intérieur de la zone déjà récupérée. */
+$('#man-shape').addEventListener('change', () => {
+  if (etat.ctx) etat.ctx.shape = formeEmprise({ shape: $('#man-shape').value });
+  etat.maquette = null;
+  if (etat.ctx) afficher();
+});
 for (const id of ['#man-title', '#man-place', '#man-author', '#man-group']) {
   $(id).addEventListener('change', afficher);
 }
@@ -925,4 +1061,5 @@ if (!globalThis.FMEngine?.contours) {
 chargerCarte();
 activerExports(false);
 choisirVue('plan', { silencieux: true });
+majQuadrants();
 majAxe();

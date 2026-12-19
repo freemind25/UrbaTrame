@@ -15,14 +15,35 @@
    de les réécrire. */
 
 import {
-  toLocal, polygonArea, insideShape,
-  clipPolygonToCircle, clipPolygonToSquare, clipPolylineToSquare
+  toLocal, polygonArea, insideShape, insideRect, insideEmprise,
+  clipPolygonToCircle, clipPolygonToSquare, clipPolylineToSquare,
+  clipPolygonToRect, clipPolylineToRect
 } from '../atelier/geometry.mjs';
 import { courbesDeNiveau, grilleTerrain, equidistance, recadrer, coupe as coupeTopo, pasRond } from '../atelier/exports.mjs';
-import { modeleDeScene, vueAxon, largeurVue, hauteurVue, hauteurDeReference } from './modele3d.mjs';
+import { arbresDepuisRangées } from '../atelier/osm-data.mjs';
+import { modeleDeScene, vueAxon, largeurVue, hauteurVue, hauteurDeReference, altitudeLocale } from './modele3d.mjs';
 
-export const PAPERS = Object.freeze({ A4: [297, 210], A3: [420, 297] });
-export const SCALES = Object.freeze([200, 250, 500, 750, 1000, 1250, 1500, 2000, 2500, 3000, 4000, 5000, 10000]);
+/* Série A complète : une planche d'atelier va de la feuille A4 au tirage A0,
+   et le format ne change que le cadre — le dessin reste à l'échelle. */
+export const PAPERS = Object.freeze({
+  A4: [297, 210], A3: [420, 297], A2: [594, 420], A1: [841, 594], A0: [1189, 841]
+});
+/* Échelles courantes, du détail de parcelle (1:100) au plan de situation. */
+export const SCALES = Object.freeze([100, 125, 150, 200, 250, 500, 750, 1000, 1250, 1500, 2000, 2500, 3000, 4000, 5000, 10000]);
+/* Quadrants isométriques : quatre azimuts de travail, choisis au lieu d'être
+   devinés. Convention du module : l'azimut se compte depuis l'est. */
+export const QUADRANTS = Object.freeze([
+  { id: 'NE', fr: 'nord-est', azimut: 45 },
+  { id: 'SE', fr: 'sud-est', azimut: 315 },
+  { id: 'SO', fr: 'sud-ouest', azimut: 225 },
+  { id: 'NO', fr: 'nord-ouest', azimut: 135 }
+]);
+/* Largeur de couronne d'un arbre, en part de sa hauteur — même convention
+   que le maillage d'Altiplan, pour que le plan et la maquette concordent. */
+const COURONNE = 0.30;
+/* Plafond de sujets dessinés : au-delà, la planche devient illisible et le
+   SVG trop lourd pour un tirage A0. */
+export const MAX_ARBRES = 4000;
 export const MARGIN = 12;
 /* Trois planches possibles : le plan, la maquette axonométrique, la coupe. */
 export const VUES = Object.freeze({
@@ -41,6 +62,7 @@ export const LAYERS = Object.freeze({
   eau: { fr: 'Eau', en: 'Water' },
   vegetation: { fr: 'Végétation', en: 'Greenery' },
   courbes: { fr: 'Courbes', en: 'Contours' },
+  arbres: { fr: 'Arbres', en: 'Trees' },
   parcelle: { fr: 'Parcelle', en: 'Plot' }
 });
 /* Largeur de chaussée utilisée seulement quand la donnée n'en porte pas. */
@@ -69,11 +91,42 @@ export function tailleEmprise(ctx) {
   return 2 * R;
 }
 
+/* Forme de l'emprise : cercle (défaut), carré, ou rectangle aux proportions
+   du cadre de planche. */
+export function formeEmprise(ctx) {
+  const f = ctx?.shape;
+  return f === 'square' || f === 'rect' ? f : 'circle';
+}
+
+/* Demi-dimensions de l'emprise, en mètres. Pour le rectangle, on retient le
+   plus grand cadre aux proportions de la planche **inscrit dans la zone
+   récupérée** (le disque de rayon R) : sa demi-diagonale vaut R, donc aucun
+   point du cadre ne sort des données. Le gain n'est pas la surface mais
+   l'échelle : un rectangle qui épouse le papier se dessine deux fois plus
+   fin qu'un cercle de même rayon, dont les coins de feuille restent vides. */
+export function demiEmprise(ctx, o = {}) {
+  const R = Number(ctx?.curR) || 600;
+  if (formeEmprise(ctx) !== 'rect') return { hx: R, hy: R };
+  const [pw, ph] = formatPapier(o.paper, o.orientation);
+  const dispoW = pw - 2 * MARGIN, dispoH = ph - 2 * MARGIN;
+  if (!(dispoW > 0) || !(dispoH > 0)) return { hx: R, hy: R };
+  const ratio = dispoW / dispoH;
+  const norme = Math.hypot(ratio, 1);
+  return { hx: R * ratio / norme, hy: R / norme };
+}
+
+/* Étendue dessinée de l'emprise : [largeur, hauteur] en mètres. */
+export function dimensionsEmprise(ctx, o = {}) {
+  const { hx, hy } = demiEmprise(ctx, o);
+  return [2 * hx, 2 * hy];
+}
+
 /* Plus petite échelle (la plus précise) dont la planche contient toute l'emprise. */
 export function echelleAjustee(ctx, o = {}) {
   const [pw, ph] = formatPapier(o.paper, o.orientation);
-  const dispo = Math.min(pw - 2 * MARGIN, ph - 2 * MARGIN);
-  const besoin = 1000 * tailleEmprise(ctx) / dispo;
+  const dispoW = pw - 2 * MARGIN, dispoH = ph - 2 * MARGIN;
+  const [ex, ey] = dimensionsEmprise(ctx, o);
+  const besoin = Math.max(1000 * ex / dispoW, 1000 * ey / dispoH);
   return SCALES.find(s => s >= besoin) || SCALES[SCALES.length - 1];
 }
 
@@ -82,18 +135,59 @@ export function formatPapier(paper = 'A3', orientation = 'paysage') {
   return String(orientation).startsWith('portrait') ? [h, w] : [w, h];
 }
 
+/* Altitude du terrain au centre du site, lue dans la grille — la même
+   interpolation que la maquette. `null` quand aucun relief n'est chargé. */
+export function altitudeCentre(ctx) {
+  const T = grilleTerrain(ctx);
+  if (!T) return null;
+  const R = Number(T.rayon) || Number(ctx?.curR) || 600;
+  const z = altitudeLocale({ grid: T.grid, n: T.n }, 0, 0, R);
+  return Number.isFinite(z) ? z : null;
+}
+
 /* ─────────────────────────── scène en mètres ─────────────────────────── */
+
+/* Arbres de l'emprise : les points tagués d'OpenStreetMap, plus un sujet tous
+   les 7 m le long des rangées (allées, plantations) — même règle qu'Altiplan.
+   La planche, la maquette et le DXF passent par ici, donc ils comptent
+   exactement les mêmes sujets ; hors emprise, rien n'est retenu. */
+export function arbresDansEmprise(ctx, o = {}) {
+  const R = Number(ctx?.curR) || 600;
+  const forme = formeEmprise(ctx);
+  const { hx, hy } = demiEmprise(ctx, o);
+  const origine = { lat: Number(ctx?.sLat) || 0, lon: Number(ctx?.sLng) || 0 };
+  const D = ctx?.D || {};
+  const sujets = [
+    ...(D.trees || []).map(t => ({ lat: t.lat, lon: t.lon, h: t.h, espece: t.espece || '', nom: t.nom || '' })),
+    ...arbresDepuisRangées(D.treeRows || [], { limite: MAX_ARBRES })
+  ];
+  const arbres = [];
+  for (const t of sujets) {
+    if (arbres.length >= MAX_ARBRES) break;
+    const lat = Number(t.lat), lon = Number(t.lon);
+    if (!Number.isFinite(lat) || !Number.isFinite(lon)) continue;
+    const [x, y] = toLocal([lat, lon], origine);
+    if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
+    if (!insideEmprise(x, y, R, forme, hx, hy)) continue;
+    const h = Number(t.h) > 0 ? Math.min(40, Number(t.h)) : 6;
+    arbres.push({ x, y, h, r: Math.max(1, h * COURONNE), espece: t.espece || '', nom: t.nom || '' });
+  }
+  return arbres;
+}
 
 /* Ramène bâti, voirie, eau, végétation et courbes dans le repère local
    (x est, y nord, mètres), découpés à l'emprise — même règle qu'Altiplan. */
 export function scene(ctx, o = {}) {
   const R = Number(ctx?.curR) || 600;
-  const forme = ctx?.shape === 'square' ? 'square' : 'circle';
+  const forme = formeEmprise(ctx);
+  const { hx, hy } = demiEmprise(ctx, o);
   const origine = { lat: Number(ctx?.sLat) || 0, lon: Number(ctx?.sLng) || 0 };
   const D = ctx?.D || {};
-  const dans = (x, y) => insideShape(x, y, R, forme);
-  const coupePoly = pts => (forme === 'square' ? clipPolygonToSquare(pts, R) : clipPolygonToCircle(pts, R));
-  const coupeLigne = pts => (forme === 'square' ? clipPolylineToSquare(pts, R) : recadrer(pts, R));
+  const dans = (x, y) => insideEmprise(x, y, R, forme, hx, hy);
+  const coupePoly = pts => (forme === 'rect' ? clipPolygonToRect(pts, hx, hy)
+    : forme === 'square' ? clipPolygonToSquare(pts, R) : clipPolygonToCircle(pts, R));
+  const coupeLigne = pts => (forme === 'rect' ? clipPolylineToRect(pts, hx, hy)
+    : forme === 'square' ? clipPolylineToSquare(pts, R) : recadrer(pts, R));
   const local = g => (Array.isArray(g) ? g : [])
     .filter(p => Array.isArray(p) && Number.isFinite(p[0]) && Number.isFinite(p[1]))
     .map(([lat, lon]) => toLocal([lat, lon], origine));
@@ -137,6 +231,8 @@ export function scene(ctx, o = {}) {
     cible.push({ ring: anneau, area: polygonArea(anneau), k: g.k });
   }
 
+  const arbres = garde('arbres') ? arbresDansEmprise(ctx, o) : [];
+
   let courbes = [];
   let altitudes = { min: null, max: null, equi: 0 };
   if (garde('courbes')) {
@@ -151,17 +247,19 @@ export function scene(ctx, o = {}) {
     }
   }
 
-  /* Emprise : cercle ou carré, tracé en pointillés — ce qui est dessiné
-     au-delà n'a pas été étudié. */
+  /* Emprise : cercle, carré ou rectangle, tracée en pointillés — ce qui est
+     dessiné au-delà n'a pas été étudié. */
   const contour = [];
   const pas = Math.PI / 64;
   if (forme === 'circle') {
     for (let a = 0; a < 2 * Math.PI - 1e-9; a += pas) contour.push([Math.cos(a) * R, Math.sin(a) * R]);
+  } else if (forme === 'rect') {
+    contour.push([-hx, hy], [hx, hy], [hx, -hy], [-hx, -hy]);
   } else {
     contour.push([-R, R], [R, R], [R, -R], [-R, -R]);
   }
 
-  return { bati, voirie, eaux, verts, courbes, altitudes, emprise: { forme, R, contour }, dans };
+  return { bati, voirie, eaux, verts, arbres, courbes, altitudes, emprise: { forme, R, hx, hy, contour }, dans };
 }
 
 /* ─────────────────────────── statistiques ─────────────────────────── */
@@ -177,6 +275,7 @@ export function statistiques(scene_, parcelle = []) {
     hauteurs: hauteurs.length,
     hauteurMediane: hauteurs.length ? hauteurs[Math.floor(hauteurs.length / 2)] : null,
     voirie: voiries,
+    arbres: (scene_.arbres || []).length,
     altitudes: scene_.altitudes,
     parcelle: parcelle.length >= 3 ? Math.abs(polygonArea(parcelle)) : null
   };
@@ -238,6 +337,7 @@ export function renderPlanche(ctx, o = {}) {
     out.push(...coucheEaux(scene_, P));
     out.push(...coucheVoirie(scene_, P, k, '#AEA795', '#FBFAF7'));
     out.push(...coucheCourbes(scene_, P, o));
+    out.push(...coucheArbres(scene_, P, k));
     out.push(...coucheBati(scene_, P, '#D9D4CA', '#2B2A26', 0.22));
     if (o.equipements) out.push(...coucheEquipements(ctx, P));
   } else if (style === 'figure-fond') {
@@ -273,13 +373,15 @@ export function renderPlanche(ctx, o = {}) {
   }
   out.push('</svg>');
 
-  const taille = tailleEmprise(ctx);
+  const [tailleW, tailleH] = dimensionsEmprise(ctx, o);
   return {
     svg: out.join(''),
     scale,
     auto,
+    forme: scene_.emprise.forme,
     emprise: [n1(dw / k), n1(dh / k)],
-    couvre: dw / k >= taille * 0.999 && dh / k >= taille * 0.999,
+    empriseEtudiee: [n1(tailleW), n1(tailleH)],
+    couvre: dw / k >= tailleW * 0.999 && dh / k >= tailleH * 0.999,
     stats: statistiques(scene_, parcelle),
     style
   };
@@ -343,6 +445,24 @@ function coucheCourbes(scene_, P, o) {
     }
   }
   if (s.length === 1) return [];
+  s.push('</g>');
+  return s;
+}
+
+/* Arbres : une couronne à l'échelle de la hauteur, un tronc au centre. Le
+   rayon est borné en millimètres pour qu'un sujet reste lisible au 1:5 000
+   comme au 1:200 — sans devenir une tache au 1:100. */
+function coucheArbres(scene_, P, k) {
+  const arbres = scene_.arbres || [];
+  if (!arbres.length) return [];
+  const s = ['<g id="man-arbres">'];
+  for (const a of arbres) {
+    const [px, py] = P([[a.x, a.y]])[0];
+    const rayon = Math.max(0.55, Math.min(4.5, a.r * k));
+    s.push(`<circle cx="${n1(px)}" cy="${n1(py)}" r="${n1(rayon)}" fill="#DCEBD6" `
+      + `fill-opacity="0.85" stroke="#4F7F4F" stroke-width="${rayon > 1.6 ? 0.16 : 0.12}"/>`);
+    if (rayon >= 1.4) s.push(`<circle cx="${n1(px)}" cy="${n1(py)}" r="${n1(Math.max(0.18, rayon * 0.22))}" fill="#4F7F4F"/>`);
+  }
   s.push('</g>');
   return s;
 }
@@ -430,6 +550,7 @@ function legende(ph, o, scene_, avecParcelle) {
   if (o.couches?.vegetation !== false && scene_.verts.length) items.push(['végétation', '#B8D9A8', '#7EA075']);
   if (o.couches?.eau !== false && scene_.eaux.length) items.push(['eau', '#CFE0E8', '#7C9AAA']);
   if (o.couches?.courbes !== false && scene_.courbes.length) items.push(['courbes', '#D8C9A8', '#B08D57']);
+  if (o.couches?.arbres !== false && (scene_.arbres || []).length) items.push(['arbres', '#DCEBD6', '#4F7F4F']);
   if (avecParcelle) items.push(['parcelle', '#EFD9D1', '#B8573A']);
   if (!items.length) return [];
   const n = items.length, x = MARGIN + 4, y = ph - MARGIN - 12 - n * 4.4;
@@ -511,7 +632,8 @@ function teinte(base, lum) {
   return `hsl(${h} ${s0}% ${Math.round(l)}%)`;
 }
 const TEINTES = Object.freeze({
-  sol: [42, 24, 84], mur: [40, 12, 72], toit: [34, 14, 58]
+  sol: [42, 24, 84], mur: [40, 12, 72], toit: [34, 14, 58],
+  arbre: [108, 22, 52], tronc: [28, 18, 42]
 });
 
 /**

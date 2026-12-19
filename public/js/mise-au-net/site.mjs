@@ -232,6 +232,13 @@ function aireDe(anneau) {
 
 /* ─────────────────────── import/export : projet ─────────────────────── */
 
+/* Forme d'emprise reconnue à la relecture d'un fichier : cercle, carré ou
+   rectangle. Une valeur inconnue retombe sur le cercle, jamais sur un
+   rectangle dont les proportions dépendraient du papier courant. */
+export function formeSauvee(valeur) {
+  return valeur === 'square' || valeur === 'rect' ? valeur : 'circle';
+}
+
 export const FORMAT_PROJET = 'urbatrame-mise-au-net';
 export const VERSION_PROJET = 1;
 
@@ -243,7 +250,7 @@ export function ecrireProjet({ site, options, parcelle }) {
     site: {
       lat: Number(site?.lat) || 0, lon: Number(site?.lon) || 0,
       rayon: Number(site?.radius) || 600,
-      forme: site?.shape === 'square' ? 'square' : 'circle',
+      forme: formeSauvee(site?.shape),
       nom: String(site?.name || '')
     },
     options: {
@@ -253,6 +260,7 @@ export function ecrireProjet({ site, options, parcelle }) {
       orientation: options?.orientation || 'paysage',
       echelle: options?.scale ?? 'auto',
       couches: options?.couches || {},
+      equidistance: Number(options?.equidistance) || 0,
       titre: options?.titre || '', lieu: options?.lieu || '',
       auteur: options?.auteur || '', groupe: options?.groupe || '',
       axe: Array.isArray(options?.axe) ? options.axe : []
@@ -272,7 +280,7 @@ export function lireProjet(texte) {
     ok: true,
     site: {
       lat: Number(s.lat), lon: Number(s.lon), radius: Number(s.rayon) || 600,
-      shape: s.forme === 'square' ? 'square' : 'circle', name: String(s.nom || 'Projet importé')
+      shape: formeSauvee(s.forme), name: String(s.nom || 'Projet importé')
     },
     options: d.options || {},
     parcelle: (Array.isArray(d.parcelle) ? d.parcelle : [])
@@ -280,25 +288,34 @@ export function lireProjet(texte) {
   };
 }
 
-/* Extrait Altiplan ou exemple embarqué : { site: { lat, lon, R, name },
-   elements, terrain }. C'est exactement ce que renvoie /api/atelier/extract. */
+/* Extrait Altiplan ou exemple embarqué. Deux écritures sont acceptées, parce
+   que les deux circulent :
+     · { site: { lat, lon, R, name }, elements, terrain } — exemple embarqué,
+       fichier exporté par Altiplan ;
+     · { lat, lon, radius, elements, terrain } — **la réponse brute de
+       /api/atelier/extract**, telle qu'on l'obtient en l'enregistrant depuis
+       les outils du navigateur. Sans cette seconde forme, l'extrait qu'on
+       venait de récupérer n'était pas réimportable. */
 export function lireExtrait(texte) {
   let d;
   try { d = JSON.parse(texte); } catch { return { ok: false, erreur: 'JSON illisible' }; }
-  const s = d?.site;
-  if (!s || !estNombre(Number(s.lat)) || !estNombre(Number(s.lon))) {
+  const s = d?.site && typeof d.site === 'object' ? d.site : null;
+  const lat = s ? Number(s.lat) : Number(d?.lat);
+  const lon = s ? Number(s.lon) : Number(d?.lon);
+  if (!estNombre(lat) || !estNombre(lon)) {
     if (d?.format === FORMAT_PROJET) return lireProjet(texte);
     return { ok: false, erreur: 'ni extrait Altiplan ni projet Mise au net' };
   }
   const elements = Array.isArray(d.elements) ? d.elements : [];
   if (!elements.length) return { ok: false, erreur: 'extrait sans éléments' };
+  const rayon = s ? (s.R ?? s.rayon ?? s.radius) : d.radius;
   return {
     ok: true,
     site: {
-      lat: Number(s.lat), lon: Number(s.lon),
-      radius: Number(s.R || s.rayon) || 600,
-      shape: s.shape === 'square' ? 'square' : 'circle',
-      name: String(s.name || 'Extrait importé')
+      lat, lon,
+      radius: Number(rayon) || 600,
+      shape: formeSauvee(s ? s.shape : d.shape),
+      name: String((s ? s.name : d.name) || 'Extrait importé')
     },
     elements,
     terrain: d.terrain || null,

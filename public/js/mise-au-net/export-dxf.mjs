@@ -8,12 +8,14 @@
    Rien n'est redessiné une seconde fois : si un calque change dans
    `exports.mjs`, il change ici aussi. */
 
-import { entitesTopo, dxf } from '../atelier/exports.mjs';
+import { entitesTopo, dxf, repere } from '../atelier/exports.mjs';
 import { polygonArea } from '../atelier/geometry.mjs';
+import { arbresDansEmprise } from './planche.mjs';
 
 /* Correspondance couche de planche → calque du plan topographique. */
 const CALQUES = Object.freeze({
-  bati: 'BATI', voirie: 'VOIRIE', eau: 'EAU', vegetation: 'VERT', courbes: 'COURBES'
+  bati: 'BATI', voirie: 'VOIRIE', eau: 'EAU', vegetation: 'VERT', courbes: 'COURBES',
+  emprise: 'EMPRISE', arbres: 'ARBRES'
 });
 
 /**
@@ -24,12 +26,17 @@ const CALQUES = Object.freeze({
 export function dxfMiseAuNet(ctx, o = {}) {
   const couches = o.couches || {};
   const avec = Object.entries(CALQUES)
-    .filter(([cle]) => couches[cle] !== false)
+    .filter(([cle, calque]) => couches[cle] !== false && calque !== 'ARBRES')
     .map(([, calque]) => calque);
 
+  /* Même emprise que la planche : cercle, carré, ou rectangle aux
+     proportions du cadre — sinon le DXF et le plan ne montreraient pas la
+     même surface. */
+  const { hx, hy } = o.demiEmprise || { hx: ctx.curR, hy: ctx.curR };
   const r = entitesTopo(ctx, {
     avec,
-    shape: ctx.shape === 'square' ? 'square' : 'circle',
+    shape: ctx.shape === 'rect' ? 'rect' : ctx.shape === 'square' ? 'square' : 'circle',
+    hx, hy,
     boundary: o.boundary || [],
     equidistance: o.equidistance || 0,
     recadrer: true
@@ -37,6 +44,18 @@ export function dxfMiseAuNet(ctx, o = {}) {
 
   const entites = [...r.entites];
   const calques = [...r.calques];
+
+  /* Les arbres sont écrits ici, et non par `entitesTopo` : une rangée OSM y
+     donnerait une polyligne, alors que la planche compte un sujet tous les
+     7 m. On veut le même nombre de sujets sur le papier et dans la CAO. */
+  if (couches.arbres !== false) {
+    const arbres = arbresDansEmprise(ctx, o);
+    if (arbres.length) {
+      if (!calques.some(c => c.nom === 'ARBRES')) calques.push({ nom: 'ARBRES', couleur: 'vert' });
+      const rep = repere(ctx, o);
+      for (const a of arbres) entites.push({ t: 'point', calque: 'ARBRES', pos: rep.vers(a.x, a.y) });
+    }
+  }
   const parcelle = (o.parcelle || []).filter(p => Array.isArray(p) && p.length >= 2);
 
   if (parcelle.length >= 3) {

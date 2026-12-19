@@ -1,4 +1,4 @@
-import { clipPolygonToCircle, clipPolygonToSquare, clipPolylineToSquare, footprint, insideShape, roadSurface, roadWidth } from './geometry.mjs';
+import { clipPolygonToCircle, clipPolygonToRect, clipPolygonToSquare, clipPolylineToRect, clipPolylineToSquare, footprint, insideEmprise, insideShape, roadSurface, roadWidth } from './geometry.mjs';
 
 /* Exports de plans et de modèles — DXF, OBJ, STL, coupe topographique.
    Aucune dépendance : ces formats sont du texte, on les écrit à la main.
@@ -301,14 +301,21 @@ export function entitesTopo(ctx, o) {
   const entites = [];
   const D = (ctx && ctx.D) || {};
   const R = (ctx && ctx.curR) || 600;
-  const forme = o.shape === 'square' ? 'square' : 'circle';
+  const forme = o.shape === 'rect' ? 'rect' : o.shape === 'square' ? 'square' : 'circle';
+  /* Rectangle d'emprise : demi-largeur est–ouest et demi-hauteur nord–sud. */
+  const hx = Number(o.hx) > 0 ? Number(o.hx) : R;
+  const hy = Number(o.hy) > 0 ? Number(o.hy) : R;
   /* Par défaut, les géométries sont recadrées à la forme choisie. Le contour
      dessiné par l'utilisateur reste un calque indépendant : il ne remplace
      jamais ni ne prétend compléter des limites cadastrales OSM. */
   const recadre = o.recadrer !== false;
-  const dans = pts => !recadre ? [pts] : forme === 'square' ? clipPolylineToSquare(pts, R) : recadrer(pts, R);
-  const anneauDans = pts => !recadre ? pts : forme === 'square' ? clipPolygonToSquare(pts, R) : clipPolygonToCircle(pts, R);
-  const dedans = (x, y) => !recadre || insideShape(x, y, R, forme);
+  const dans = pts => !recadre ? [pts]
+    : forme === 'rect' ? clipPolylineToRect(pts, hx, hy)
+      : forme === 'square' ? clipPolylineToSquare(pts, R) : recadrer(pts, R);
+  const anneauDans = pts => !recadre ? pts
+    : forme === 'rect' ? clipPolygonToRect(pts, hx, hy)
+      : forme === 'square' ? clipPolygonToSquare(pts, R) : clipPolygonToCircle(pts, R);
+  const dedans = (x, y) => !recadre || insideEmprise(x, y, R, forme, hx, hy);
   /* Hauteur portée par les emprises dont l'altimétrie métrique manque : 9 m,
      la valeur par défaut du moteur 3D (H_DEFAUT) — le service, lui, écrit 6 m. */
   const hauteurBati = o.hauteurBati > 0 ? o.hauteurBati : 9;
@@ -439,7 +446,9 @@ export function entitesTopo(ctx, o) {
 
   /* Emprise de calcul (cercle ou carré), distincte de la limite de projet. */
   if (garde('EMPRISE')) {
-    const frame = footprint(forme, R, 64);
+    const frame = forme === 'rect'
+      ? [[-hx, -hy], [hx, -hy], [hx, hy], [-hx, hy]]
+      : footprint(forme, R, 64);
     if (frame.length) frame.push(frame[0]);
     entites.push({ t: 'poly', calque: 'EMPRISE', pts: frame.map(([x, y]) => rep.vers(x, y)) });
   }

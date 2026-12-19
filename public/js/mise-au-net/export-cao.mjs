@@ -23,12 +23,15 @@ const M_LAT = 111320;
 /* La maquette (`modeleDeScene`) a des altitudes absolues et un type par face ;
    `objDeScene`/`stlDeScene` attendent la forme « scène » d'Altiplan. */
 export function scenePourExport(modele) {
+  /* Les arbres ne passent pas par `faces` : `maillageDeScene` fabrique leurs
+     volumes à partir de `arbres`, sinon chaque couronne serait comptée deux
+     fois. */
   return {
     terrainRef: 0,                                   // nos Z sont déjà absolus
     maille: (modele.faces || []).filter(f => f.type === 'sol').map(f => ({ pts: f.pts })),
-    faces: (modele.faces || []).filter(f => f.type !== 'sol')
+    faces: (modele.faces || []).filter(f => f.type !== 'sol' && f.type !== 'arbre' && f.type !== 'tronc')
       .map(f => ({ type: f.type === 'toit' ? 'toit' : 'mur', pts3: f.pts })),
-    arbres: []
+    arbres: (modele.arbres || []).map(a => ({ x: a.x, y: a.y, z: a.z, h: a.h, r: a.r }))
   };
 }
 
@@ -40,11 +43,12 @@ export function objMiseAuNet(ctx, modele, o = {}) {
   const sc = scenePourExport(modele);
   const obj = objDeScene(sc, {
     sol: o.sol !== false,
+    arbres: o.arbres !== false,
     mention: o.mention || 'donnees © OpenStreetMap (ODbL) · relief Terrarium · hauteurs estimees pour partie'
   });
   const sommets = (obj.match(/^v /gm) || []).length;
   const faces = (obj.match(/^f /gm) || []).length;
-  return { obj, sommets, faces };
+  return { obj, sommets, faces, arbres: o.arbres === false ? 0 : sc.arbres.length };
 }
 
 /**
@@ -53,7 +57,7 @@ export function objMiseAuNet(ctx, modele, o = {}) {
  */
 export function stlMiseAuNet(ctx, modele, o = {}) {
   const sc = scenePourExport(modele);
-  const stl = stlDeScene(sc, { sol: o.sol !== false });
+  const stl = stlDeScene(sc, { sol: o.sol !== false, arbres: o.arbres !== false });
   return { stl, facettes: (stl.match(/facet normal/g) || []).length };
 }
 

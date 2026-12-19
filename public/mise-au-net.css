@@ -39,6 +39,13 @@
 
 .man-grid2{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:8px}
 .man-grid3{display:grid;grid-template-columns:1fr 1fr 1fr;gap:6px;margin-top:8px}
+/* une grille ne doit pas ressusciter un bloc masqué : sans cela les outils
+   de l'axonométrie resteraient affichés en vue plan */
+.man-panel [hidden]{display:none!important}
+#man-axo-tools{margin-top:8px}
+#man-quadrants{margin-top:8px}
+#man-quadrants .man-chip{min-width:38px;text-align:center}
+#man-trees{display:block;margin-top:6px;text-transform:none;letter-spacing:0}
 .man-panel label{display:block;font:600 11px var(--sans);color:var(--muted-foreground);
   text-transform:uppercase;letter-spacing:.06em;margin-top:8px}
 .man-panel input,.man-panel select{width:100%;margin-top:4px;padding:7px 8px;border-radius:8px;

@@ -55,7 +55,11 @@
       <div class="man-grid2">
         <label>Rayon (m)<input id="man-radius" type="number" min="150" max="1500" step="50" value="600"></label>
         <label>Emprise
-          <select id="man-shape"><option value="circle">circulaire</option><option value="square">carrée</option></select>
+          <select id="man-shape">
+            <option value="circle">circulaire</option>
+            <option value="square">carrée</option>
+            <option value="rect">rectangulaire (forme de la planche)</option>
+          </select>
         </label>
       </div>
       <div class="man-row">
@@ -112,9 +116,19 @@
           </label>
         </div>
       </div>
-      <div class="man-grid2" id="man-axo-tools" hidden>
-        <label>Azimut (°)<input id="man-azimut" type="number" min="0" max="360" step="5" value="45"></label>
-        <label>Hauteur des vues (°)<input id="man-elevation" type="number" min="10" max="80" step="5" value="35"></label>
+      <div id="man-axo-tools" hidden>
+        <div class="man-chips" id="man-quadrants" role="group" aria-label="Quadrant isométrique">
+          <button class="man-chip" data-quadrant="NE" data-azimut="45">NE</button>
+          <button class="man-chip" data-quadrant="SE" data-azimut="315">SE</button>
+          <button class="man-chip" data-quadrant="SO" data-azimut="225">SO</button>
+          <button class="man-chip" data-quadrant="NO" data-azimut="135">NO</button>
+        </div>
+        <div class="man-grid2">
+          <label>Azimut (°)<input id="man-azimut" type="number" min="0" max="360" step="5" value="45"></label>
+          <label>Hauteur des vues (°)<input id="man-elevation" type="number" min="10" max="80" step="5" value="35"></label>
+        </div>
+        <p class="man-hint">Glissez dans le dessin pour tourner la maquette : l’horizontale
+          change l’azimut, la verticale la hauteur de vue.</p>
       </div>
       <p class="man-hint">Plan pour la lecture, axonométrie pour les volumes, coupe pour le relief
         et les hauteurs. Les trois partent des mêmes données.</p>
@@ -133,6 +147,7 @@
         <button class="man-chip on" data-layer="eau">eau</button>
         <button class="man-chip on" data-layer="vegetation">végétation</button>
         <button class="man-chip on" data-layer="courbes">courbes</button>
+        <button class="man-chip on" data-layer="arbres">arbres</button>
         <button class="man-chip" data-layer="equipements">équipements</button>
       </div>
       <div class="man-chips">
@@ -140,17 +155,35 @@
       </div>
       <div class="man-grid3">
         <label>Format
-          <select id="man-paper"><option>A4</option><option selected>A3</option></select></label>
+          <select id="man-paper">
+            <option>A4</option><option selected>A3</option>
+            <option>A2</option><option>A1</option><option>A0</option>
+          </select></label>
         <label>Orientation
           <select id="man-ori"><option value="paysage" selected>paysage</option><option value="portrait">portrait</option></select></label>
         <label>Échelle
           <select id="man-scale">
             <option value="auto" selected>auto</option>
+            <option value="100">1 : 100 (parcelle)</option>
+            <option value="200">1 : 200</option>
+            <option value="250">1 : 250</option>
             <option value="500">1 : 500</option>
             <option value="1000">1 : 1 000</option>
             <option value="2000">1 : 2 000</option>
             <option value="5000">1 : 5 000</option>
           </select></label>
+      </div>
+      <div class="man-grid2">
+        <label>Équidistance des courbes
+          <select id="man-equi">
+            <option value="0" selected>auto</option>
+            <option value="1">1 m</option>
+            <option value="2">2 m</option>
+            <option value="5">5 m</option>
+            <option value="10">10 m</option>
+          </select></label>
+        <label>Arbres cartographiés
+          <span id="man-trees" class="man-state">—</span></label>
       </div>
     </section>
 
@@ -256,6 +289,6 @@
 <div id="man-toast" class="man-toast" role="status" aria-live="polite"></div>
 
 <script src="/js/atelier/engine.js?v=20261108bot1"></script>
-<script type="module" src="/js/mise-au-net/page.mjs?v=20261126man3"></script>
+<script type="module" src="/js/mise-au-net/page.mjs?v=20261126man4"></script>
 </body>
 </html>

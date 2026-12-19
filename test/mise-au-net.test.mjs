@@ -6,8 +6,12 @@ import assert from 'node:assert/strict';
 import { loadKernel, makeCtx } from '../tools/atelier/kernel.mjs';
 import {
   renderPlanche, scene, statistiques, echelleAjustee, formatPapier, tailleEmprise, MARGIN,
-  renderAxo, renderCoupe, axeParDefaut, localVersGeo
+  renderAxo, renderCoupe, axeParDefaut, localVersGeo,
+  PAPERS, SCALES, QUADRANTS, formeEmprise, demiEmprise, dimensionsEmprise, altitudeCentre
 } from '../public/js/mise-au-net/planche.mjs';
+import {
+  insideRect, insideEmprise, clipPolygonToRect, clipSegmentToRect, clipPolylineToRect
+} from '../public/js/atelier/geometry.mjs';
 import { dxfMiseAuNet } from '../public/js/mise-au-net/export-dxf.mjs';
 import { modeleDeScene, vueAxon, altitudeLocale, hauteurDeReference } from '../public/js/mise-au-net/modele3d.mjs';
 import {
@@ -15,7 +19,7 @@ import {
 } from '../public/js/mise-au-net/export-cao.mjs';
 import {
   sansAccent, chercherLieux, plusProche, projeterSurCarte, inverserSurCarte,
-  lireGeoJSON, lireProjet, ecrireProjet, lireExtrait, estEnDegres
+  lireGeoJSON, lireProjet, ecrireProjet, lireExtrait, estEnDegres, formeSauvee
 } from '../public/js/mise-au-net/site.mjs';
 import fs from 'node:fs';
 
@@ -494,5 +498,322 @@ describe('mise au net · exports 3D, BIM et SIG', () => {
     assert.ok(r.batiments > 0);
     assert.match(r.dxf, /AC1009/);
     for (const calque of ['TERRAIN', 'BATI', 'AXE']) assert.ok(r.dxf.includes(calque), calque);
+  });
+});
+
+/* ───────────────────────── itération 9 : formats, emprises, arbres ───────────────────────── */
+
+describe('planche · série A et échelles de parcelle', () => {
+  test('les cinq formats de la série A sont disponibles', () => {
+    for (const [papier, dims] of Object.entries({
+      A4: [297, 210], A3: [420, 297], A2: [594, 420], A1: [841, 594], A0: [1189, 841]
+    })) {
+      assert.deepEqual(formatPapier(papier, 'paysage'), dims, papier);
+      assert.deepEqual(formatPapier(papier, 'portrait'), [dims[1], dims[0]], papier);
+    }
+    assert.deepEqual(formatPapier('A9', 'paysage'), [420, 297]);   // format inconnu → A3
+  });
+
+  test('le 1:100 et le 1:200 sont proposés, et une planche A0 les accepte', () => {
+    assert.ok(SCALES.includes(100) && SCALES.includes(200));
+    const r = renderPlanche(ctx, { scale: 100, paper: 'A0', orientation: 'paysage' });
+    assert.equal(r.scale, 100);
+    assert.match(r.svg, /width="1189mm" height="841mm"/);
+    assert.match(r.svg, /1 : 100/);
+    assert.equal(r.couvre, false);                                 // 1:100 ne montre qu'une parcelle
+    assert.ok(r.emprise[0] < 200, `emprise dessinée ${r.emprise[0]} m`);
+  });
+
+  test('une planche plus grande dessine plus fin à échelle automatique', () => {
+    const a3 = renderPlanche(ctx, { scale: 'auto', paper: 'A3' });
+    const a0 = renderPlanche(ctx, { scale: 'auto', paper: 'A0' });
+    assert.ok(a0.scale < a3.scale, `A0 ${a0.scale} devrait être plus précis que A3 ${a3.scale}`);
+    assert.equal(a0.couvre, true);
+    assert.equal(a3.couvre, true);
+  });
+
+  test('le portrait ne change que le cadre, pas l’échelle du dessin', () => {
+    const p = renderPlanche(ctx, { scale: 2000, paper: 'A3', orientation: 'portrait' });
+    const l = renderPlanche(ctx, { scale: 2000, paper: 'A3', orientation: 'paysage' });
+    assert.equal(p.scale, l.scale);
+    assert.ok(p.emprise[0] < l.emprise[0]);                        // moins large, plus haut
+    assert.ok(p.emprise[1] > l.emprise[1]);
+  });
+});
+
+describe('planche · équidistance des courbes imposée', () => {
+  test('une équidistance demandée est respectée', () => {
+    for (const equi of [1, 2, 5, 10]) {
+      const r = renderPlanche(ctx, { scale: 'auto', paper: 'A3', equidistance: equi });
+      assert.equal(r.stats.altitudes.equi, equi, `équidistance ${equi}`);
+    }
+  });
+
+  test('en auto, l’équidistance est ronde et bornée', () => {
+    const auto = renderPlanche(ctx, { scale: 'auto', paper: 'A3' });
+    const e = auto.stats.altitudes.equi;
+    assert.ok(e > 0);
+    assert.match(String(e), /^(0\.)?[125]\d*(\.\d+)?$/);
+    /* une équidistance fine donne plus de courbes que la même en auto */
+    const fin = renderPlanche(ctx, { scale: 'auto', paper: 'A3', equidistance: 1 });
+    assert.ok(nombre(fin.svg, /<path /g) >= nombre(auto.svg, /<path /g));
+  });
+});
+
+describe('planche · emprise rectangulaire', () => {
+  const rectCtx = makeCtx({ shape: 'rect' });
+
+  test('la forme d’emprise est reconnue', () => {
+    assert.equal(formeEmprise({ shape: 'square' }), 'square');
+    assert.equal(formeEmprise({ shape: 'rect' }), 'rect');
+    assert.equal(formeEmprise({ shape: 'n’importe quoi' }), 'circle');
+    assert.equal(formeEmprise(null), 'circle');
+  });
+
+  test('le rectangle prend les proportions du cadre et tient dans les données', () => {
+    const p = demiEmprise(rectCtx, { paper: 'A3', orientation: 'paysage' });
+    /* demi-diagonale = rayon récupéré : aucun coin hors des données */
+    assert.ok(Math.abs(Math.hypot(p.hx, p.hy) - 600) < 1e-9, `diagonale ${Math.hypot(p.hx, p.hy)}`);
+    assert.ok(p.hx > p.hy);
+    const ratio = (420 - 2 * MARGIN) / (297 - 2 * MARGIN);
+    assert.ok(Math.abs(p.hx / p.hy - ratio) < 1e-9);
+    const portrait = demiEmprise(rectCtx, { paper: 'A3', orientation: 'portrait' });
+    assert.ok(portrait.hy > portrait.hx);
+    assert.ok(Math.abs(Math.hypot(portrait.hx, portrait.hy) - 600) < 1e-9);
+    /* un cercle ou un carré ne changent rien à l'emprise */
+    assert.deepEqual(demiEmprise(makeCtx(), { paper: 'A3' }), { hx: 600, hy: 600 });
+  });
+
+  test('le rectangle fait gagner une échelle par rapport au cercle', () => {
+    const cercle = echelleAjustee(makeCtx(), { paper: 'A3', orientation: 'paysage' });
+    const rect = echelleAjustee(rectCtx, { paper: 'A3', orientation: 'paysage' });
+    assert.ok(rect < cercle, `rect ${rect} devrait être plus précis que cercle ${cercle}`);
+  });
+
+  test('la scène est découpée au rectangle, et rien ne dépasse', () => {
+    const sc = scene(rectCtx, { paper: 'A3', orientation: 'paysage' });
+    assert.equal(sc.emprise.forme, 'rect');
+    assert.equal(sc.emprise.contour.length, 4);
+    const { hx, hy } = demiEmprise(rectCtx, { paper: 'A3', orientation: 'paysage' });
+    for (const b of sc.bati) {
+      for (const [x, y] of b.ring) {
+        assert.ok(Math.abs(x) <= hx + 1e-6, `x ${x} > hx ${hx}`);
+        assert.ok(Math.abs(y) <= hy + 1e-6, `y ${y} > hy ${hy}`);
+      }
+    }
+    /* le rectangle est inscrit dans le disque : il en montre moins, jamais plus */
+    const cercle = scene(makeCtx(), {});
+    assert.ok(sc.bati.length < cercle.bati.length, `${sc.bati.length} vs ${cercle.bati.length}`);
+    assert.ok(sc.bati.length > 0.3 * cercle.bati.length, `${sc.bati.length} trop pauvre`);
+  });
+
+  test('la planche annonce le rectangle et son échelle automatique', () => {
+    const r = renderPlanche(rectCtx, { scale: 'auto', paper: 'A3', orientation: 'paysage' });
+    assert.equal(r.forme, 'rect');
+    assert.equal(r.couvre, true);
+    const [ew, eh] = r.empriseEtudiee;
+    assert.ok(ew < 1200 && eh < 1200, `${ew} × ${eh}`);
+    assert.ok(Math.abs(ew / eh - (420 - 2 * MARGIN) / (297 - 2 * MARGIN)) < 1e-3);
+    assert.match(r.svg, /man-emprise/);
+  });
+
+  test('les découpages rectangulaires sont exacts', () => {
+    assert.ok(insideRect(10, -10, 20, 20));
+    assert.ok(!insideRect(21, 0, 20, 20));
+    assert.ok(insideEmprise(30, 0, 20, 'rect', 40, 10));
+    assert.ok(!insideEmprise(30, 11, 20, 'rect', 40, 10));
+    const carre = [[-100, -100], [100, -100], [100, 100], [-100, 100]];
+    const coupe = clipPolygonToRect(carre, 50, 25);
+    assert.equal(coupe.length, 4);
+    const xs = coupe.map(p => p[0]), ys = coupe.map(p => p[1]);
+    assert.deepEqual([Math.min(...xs), Math.max(...xs)], [-50, 50]);
+    assert.deepEqual([Math.min(...ys), Math.max(...ys)], [-25, 25]);
+    const proche = (a, b) => Math.abs(a - b) < 1e-9;
+    const segment = clipSegmentToRect([-100, 0], [100, 0], 10, 10);
+    assert.ok(proche(segment[0][0], -10) && proche(segment[1][0], 10));
+    assert.equal(clipSegmentToRect([0, 50], [0, 90], 10, 10), null);
+    const lignes = clipPolylineToRect([[-50, 0], [0, 0], [50, 0]], 20, 20);
+    assert.equal(lignes.length, 1);
+    assert.ok(proche(lignes[0][0][0], -20) && proche(lignes[0].at(-1)[0], 20));
+  });
+
+  test('le DXF suit la même emprise rectangulaire', () => {
+    const d = dxfMiseAuNet(rectCtx, { demiEmprise: demiEmprise(rectCtx, { paper: 'A3' }), parcelle: [] });
+    assert.match(d.dxf, /EMPRISE/);
+    assert.ok(d.entites > 100);
+    /* le cadre du DXF est le rectangle, pas le carré de 1 200 m */
+    const xs = [...d.dxf.matchAll(/^ *10 *\n *([-\d.]+) *$/gm)].map(m => Number(m[1]));
+    const ys = [...d.dxf.matchAll(/^ *20 *\n *([-\d.]+) *$/gm)].map(m => Number(m[1]));
+    const { hx, hy } = demiEmprise(rectCtx, { paper: 'A3' });
+    assert.ok(Math.max(...xs.map(Math.abs)) <= hx + 1e-3, `X max ${Math.max(...xs.map(Math.abs))}`);
+    assert.ok(Math.max(...ys.map(Math.abs)) <= hy + 1e-3, `Y max ${Math.max(...ys.map(Math.abs))}`);
+    assert.ok(xs.some(v => Math.abs(v) > hy + 1), 'le cadre doit être plus large que haut');
+  });
+});
+
+describe('mise au net · arbres cartographiés', () => {
+  /* Trois sujets réels (point OSM), une allée plantée, un sujet hors emprise. */
+  const arbreCtx = () => {
+    const base = makeCtx();
+    const D = {
+      ...base.D,
+      trees: [
+        { lat: base.sLat, lon: base.sLng, h: 12 },
+        { lat: base.sLat + 0.0008, lon: base.sLng, h: 8 },
+        { lat: base.sLat, lon: base.sLng - 0.0008 },
+        { lat: base.sLat + 0.2, lon: base.sLng + 0.2, h: 10 }        // ~30 km : hors emprise
+      ],
+      treeRows: [{
+        g: [[base.sLat - 0.0005, base.sLng - 0.0015], [base.sLat - 0.0005, base.sLng + 0.0015]]
+      }]
+    };
+    return { ...base, D };
+  };
+
+  test('les points et les rangées deviennent des sujets, hors emprise écartés', () => {
+    const sc = scene(arbreCtx(), {});
+    assert.ok(sc.arbres.length >= 5, `${sc.arbres.length} sujets`);
+    for (const a of sc.arbres) {
+      assert.ok(Math.hypot(a.x, a.y) <= ctx.curR + 1e-6);
+      assert.ok(a.r > 0 && a.h > 0);
+    }
+    assert.equal(sc.arbres.filter(a => Math.abs(a.h - 12) < 1e-9).length, 1);
+    /* l'allée de ~267 m donne un sujet tous les 7 m */
+    const rangee = sc.arbres.filter(a => Math.abs(a.y + 55.66) < 6);
+    assert.ok(rangee.length >= 30 && rangee.length <= 40, `${rangee.length} sujets en rangée`);
+  });
+
+  test('la couche se coupe, et n’invente rien quand la donnée est absente', () => {
+    assert.equal(scene(makeCtx(), {}).arbres.length, 0);
+    const sc = scene(arbreCtx(), { couches: { arbres: false } });
+    assert.equal(sc.arbres.length, 0);
+  });
+
+  test('les arbres sont dessinés sur la planche et comptés', () => {
+    const r = renderPlanche(arbreCtx(), { scale: 1000, paper: 'A3' });
+    assert.match(r.svg, /id="man-arbres"/);
+    assert.ok(nombre(r.svg, /<circle /g) >= scene(arbreCtx(), {}).arbres.length);
+    assert.equal(r.stats.arbres, scene(arbreCtx(), {}).arbres.length);
+    assert.match(r.svg, /arbres/);                                 // légende
+    const sans = renderPlanche(arbreCtx(), { scale: 1000, paper: 'A3', couches: { arbres: false } });
+    assert.doesNotMatch(sans.svg, /id="man-arbres"/);
+    assert.equal(sans.stats.arbres, 0);
+  });
+
+  test('les styles figure-fond et nolli restent des plans de bâti', () => {
+    for (const style of ['figure-fond', 'nolli']) {
+      const r = renderPlanche(arbreCtx(), { scale: 1000, paper: 'A3', style });
+      assert.doesNotMatch(r.svg, /id="man-arbres"/, style);
+    }
+  });
+
+  test('le DXF écrit le calque ARBRES', () => {
+    const d = dxfMiseAuNet(arbreCtx(), {});
+    assert.ok(d.calques.includes('ARBRES'));
+    assert.match(d.dxf, /ARBRES/);
+    const n = scene(arbreCtx(), {}).arbres.length;
+    const points = nombre(d.dxf, /POINT/g);
+    assert.ok(points >= n, `${points} points pour ${n} arbres`);
+    const sans = dxfMiseAuNet(arbreCtx(), { couches: { arbres: false } });
+    assert.ok(!sans.calques.includes('ARBRES'));
+  });
+
+  test('la maquette et les exports 3D portent les arbres', () => {
+    const sc = scene(arbreCtx(), {});
+    const m = modeleDeScene(sc, arbreCtx(), {});
+    assert.equal(m.arbres.length, sc.arbres.length);
+    assert.equal(m.stats.arbres, sc.arbres.length);
+    assert.ok(m.faces.some(f => f.type === 'arbre') && m.faces.some(f => f.type === 'tronc'));
+    const obj = objMiseAuNet(arbreCtx(), m);
+    assert.match(obj.obj, /^g ARBRES$/m);
+    assert.match(obj.obj, /^g ARBRE_TRONC$/m);
+    assert.equal(obj.arbres, sc.arbres.length);
+    const sans = objMiseAuNet(arbreCtx(), m, { arbres: false });
+    assert.doesNotMatch(sans.obj, /^g ARBRES$/m);
+    const stl = stlMiseAuNet(arbreCtx(), m);
+    assert.ok(stl.facettes > stlMiseAuNet(arbreCtx(), m, { arbres: false }).facettes);
+  });
+
+  test('les arbres apparaissent dans l’axonométrie', () => {
+    const sc = scene(arbreCtx(), {});
+    const vue = vueAxon(modeleDeScene(sc, arbreCtx(), {}), {});
+    assert.ok(vue.faces.some(f => f.type === 'arbre'));
+    const r = renderAxo(arbreCtx(), { paper: 'A3' });
+    assert.match(r.svg, /hsl\(108/);                               // teinte des couronnes
+    assert.equal(r.stats.arbres, scene(arbreCtx(), {}).arbres.length);
+  });
+});
+
+describe('mise au net · quadrants et altitude du centre', () => {
+  test('les quatre quadrants isométriques sont définis', () => {
+    assert.deepEqual(QUADRANTS.map(q => q.id), ['NE', 'SE', 'SO', 'NO']);
+    assert.deepEqual(QUADRANTS.map(q => q.azimut), [45, 315, 225, 135]);
+  });
+
+  test('deux quadrants opposés ne donnent pas le même dessin', () => {
+    const ne = renderAxo(ctx, { paper: 'A3', azimut: 45 });
+    const so = renderAxo(ctx, { paper: 'A3', azimut: 225 });
+    assert.notEqual(ne.svg, so.svg);
+    assert.equal(ne.scale, so.scale);                              // même emprise, même échelle
+    const roseNE = ne.svg.match(/id="man-nord"[\s\S]*?<\/g>/)[0];
+    const roseSO = so.svg.match(/id="man-nord"[\s\S]*?<\/g>/)[0];
+    assert.notEqual(roseNE, roseSO);                               // la rose suit l'azimut
+  });
+
+  test('l’altitude du centre vient de la grille de terrain', () => {
+    const z = altitudeCentre(ctx);
+    assert.ok(Number.isFinite(z));
+    assert.ok(z >= ctx.terrain.grid.flat().reduce((a, b) => Math.min(a, b), Infinity) - 1e-6);
+    assert.ok(z <= ctx.terrain.grid.flat().reduce((a, b) => Math.max(a, b), -Infinity) + 1e-6);
+    assert.equal(altitudeCentre({ terrain: null }), null);
+  });
+});
+
+describe('mise au net · réimport d’un extrait brut de l’API', () => {
+  test('la réponse de /api/atelier/extract est reconnue sans réécriture', () => {
+    const brut = JSON.stringify({
+      ok: true, lat: 36.2642, lon: 6.6969, radius: 450,
+      include: ['buildings', 'roads', 'trees'],
+      elements: [{ type: 'node', id: 1, lat: 36.2642, lon: 6.6969, tags: { natural: 'tree' } }],
+      terrain: null
+    });
+    const r = lireExtrait(brut);
+    assert.equal(r.ok, true);
+    assert.equal(r.site.lat, 36.2642);
+    assert.equal(r.site.lon, 6.6969);
+    assert.equal(r.site.radius, 450);
+    assert.equal(r.site.shape, 'circle');
+    assert.equal(r.elements.length, 1);
+    assert.equal(r.terrain, null);
+    assert.match(r.avertissements[0], /sans relief/);
+  });
+
+  test('l’écriture à clé « site » reste lue (exemple embarqué)', () => {
+    const r = lireExtrait(fs.readFileSync('public/data/atelier-elkhroub.json', 'utf8'));
+    assert.equal(r.ok, true);
+    assert.equal(r.site.radius, 600);
+    assert.ok(r.elements.length > 1500);
+  });
+
+  test('un fichier sans coordonnées est refusé avec une raison', () => {
+    assert.equal(lireExtrait('{"elements":[{"type":"node"}]}').ok, false);
+    assert.equal(lireExtrait('{"lat":36.2,"lon":6.6,"elements":[]}').ok, false);
+    assert.equal(lireExtrait('pas du json').ok, false);
+  });
+});
+
+describe('mise au net · projet avec emprise rectangulaire', () => {
+  test('la forme rectangulaire survit à l’aller-retour du fichier projet', () => {
+    const texte = ecrireProjet({
+      site: { lat: 36.2642, lon: 6.6969, radius: 600, shape: 'rect', name: 'El Khroub' },
+      options: { vue: 'plan', style: 'site', paper: 'A3', equidistance: 2, couches: { arbres: true } },
+      parcelle: []
+    });
+    const lu = lireProjet(texte);
+    assert.equal(lu.ok, true);
+    assert.equal(lu.site.shape, 'rect');
+    assert.equal(lu.options.equidistance, 2);
+    assert.equal(formeSauvee('rect'), 'rect');
+    assert.equal(formeSauvee('polygone'), 'circle');
   });
 });

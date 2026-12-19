@@ -119,12 +119,41 @@ export function modeleDeScene(sc, ctx, o = {}) {
     });
   });
 
+  /* Arbres : un tronc et une couronne conique par sujet, posés sur le
+     terrain. Ils restent des volumes indicatifs — un arbre OSM est un point
+     géolocalisé, pas un relevé dendrométrique. */
+  const arbres = [];
+  if (o.arbres !== false) {
+    (sc?.arbres || []).forEach((t, index) => {
+      const x = Number(t.x), y = Number(t.y);
+      if (!Number.isFinite(x) || !Number.isFinite(y)) return;
+      const h = Math.max(2, Math.min(35, Number(t.h) || 6));
+      const r = Math.max(1, Math.min(8, Number(t.r) || h * 0.22));
+      const z0 = altitudeLocale(grille, x, y, R);
+      const sides = o.detailArbres === 'fin' ? 7 : 5;
+      const trunkH = Math.min(2.2, h * 0.24), trunkR = Math.max(0.18, r * 0.12);
+      const anneau = (rayon, z) => Array.from({ length: sides }, (_, k) => {
+        const a = 2 * Math.PI * k / sides;
+        return [x + Math.cos(a) * rayon, y + Math.sin(a) * rayon, z0 + z];
+      });
+      const base = anneau(trunkR, 0), haut = anneau(trunkR * 0.76, trunkH);
+      const couronne = anneau(r, trunkH * 0.72), pointe = [x, y, z0 + h];
+      for (let k = 0; k < sides; k++) {
+        const n = (k + 1) % sides;
+        faces.push({ type: 'tronc', id: index, pts: [base[k], base[n], haut[n], haut[k]] });
+        faces.push({ type: 'arbre', id: index, pts: [couronne[k], couronne[n], pointe] });
+      }
+      arbres.push({ x, y, z: z0, h, r, espece: t.espece || '' });
+    });
+  }
+
   const altitudes = faces.filter(f => f.type === 'sol').flatMap(f => f.pts.map(p => p[2]));
   return {
-    faces, batiments, terrainRef: ref, R,
+    faces, batiments, arbres, terrainRef: ref, R,
     hauteurReference: hauteurRef,
     stats: {
       batiments: batiments.length,
+      arbres: arbres.length,
       estimees,
       hauteurReference: hauteurRef,
       hauteurMax: hauteurs.length ? Math.max(...hauteurs) : 0,
