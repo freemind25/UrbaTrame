@@ -5,6 +5,17 @@ versionnage [SemVer](https://semver.org/lang/fr/).
 
 ## [Non publié]
 
+### Ajouté — « Mise au net » : la planche à l'échelle
+
+- Nouvelle page `/mise-au-net.html`, reliée depuis la navigation de toutes les pages sous le nom **Mise au net** (et depuis Altiplan, dont elle prolonge le relevé). Elle ne refait ni la coupe ni la maquette 3D, qui restent dans l’Atelier topographique.
+- Trois écritures graphiques sur la même emprise : **plan de site** (bâti, voirie, eau, végétation, courbes), **figure-fond** (bâti noir sur sol blanc), **Nolli** (bâti gris foncé, espaces publics blancs cernés), avec nord, échelle graphique, légende et cartouche.
+- Composition **en millimètres de papier** (1 unité SVG = 1 mm) : A4 ou A3, paysage ou portrait, échelle « auto » — la plus précise des échelles courantes qui contient toute l’emprise — ou échelle imposée, avec mention explicite du cadrage partiel au cartouche et à l’écran.
+- Parcelle dessinée à la main ; sa surface est calculée, portée au cartouche et reprise en étiquette dans le DXF.
+- Exports : DXF R12 en mètres (calques BATI, VOIRIE, EAU, VERT, COURBES, PARCELLE), SVG, PNG 300 dpi calculé sur la largeur réelle de la planche, impression.
+- Réutilisation assumée : `geometry.mjs` (projection locale, découpe à l’emprise), `engine.js` + `courbesDeNiveau` (courbes), `entitesTopo`/`dxf` d’`exports.mjs` (CAO), `osm-data.mjs` (normalisation OSM). Aucun second moteur de rendu ni second export DXF.
+- L’exemple d’El Khroub fonctionne **hors ligne** ; « Récupérer ce site » interroge la route existante `POST /api/atelier/extract`. Un échec des miroirs Overpass est affiché tel quel et laisse l’exemple utilisable.
+- Documentation `docs/MISE-AU-NET.md` ; 14 tests hors ligne (`test/mise-au-net.test.mjs`).
+
 ### Ajouté — « Analyse architecturale » : un espace propre pour la rue
 
 - Nouvelle page `/atelier-archi.html`, reliée depuis la navigation de toutes les pages sous le nom **Analyse architecturale**. Elle descend à l’échelle de la rue, là où l’analyse de site s’arrête au quartier.
