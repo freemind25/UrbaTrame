@@ -492,12 +492,26 @@ async function majCadrage({ cadrer = false } = {}) {
   const lat = Number($('#man-lat').value), lon = Number($('#man-lon').value);
   if (!Number.isFinite(lat) || !Number.isFinite(lon)) { boite.hidden = true; return; }
   const jetons = `${lat.toFixed(5)}|${lon.toFixed(5)}`;
-  if (etat.periodeCommune === jetons && etat.commune) { if (cadrer) cadrerCarte('commune'); return; }
+  /* Deux appels se croisent dès qu'un point change : `majChampsSite` déclenche
+     un cadrage sans demande de recadrage, puis `choisirLieu` en réclame un.
+     Sans ce verrou, le second trouvait le jeton du premier, cadrait sur
+     l'**ancienne** commune et la carte restait sur la ville précédente. */
+  if (etat.periodeCommune === jetons) {
+    if (!cadrer) return;
+    if (etat.cadrageEnCours) { etat.cadrerApres = true; return; }
+    if (etat.commune) cadrerCarte('commune');
+    return;
+  }
   etat.periodeCommune = jetons;
+  etat.cadrageEnCours = true;
 
   const communes = await chargerLimites();
+  const avant = etat.commune;
   const trouve = communeDe(communes, lat, lon);
   etat.commune = trouve ? trouve.commune : null;
+  /* changer de commune change le cadre : garder la fenêtre de la ville
+     précédente laisserait le repère hors champ sans le dire */
+  const changeDeCommune = !avant || !etat.commune || avant !== etat.commune;
   tracerCommune(etat.commune);
   const bouton = $('#man-map-commune');
   if (bouton) bouton.disabled = !etat.commune;
@@ -505,6 +519,15 @@ async function majCadrage({ cadrer = false } = {}) {
   const etatCommune = $('#man-commune-state');
   const liste = $('#man-quartiers');
   const note = $('#man-quartiers-note');
+  /* le drapeau ne retombe qu'à la toute fin : une demande de recadrage arrivée
+     pendant le calcul doit encore être honorée */
+  const finDeCadrage = () => {
+    etat.cadrageEnCours = false;
+    if ((cadrer || etat.cadrerApres || changeDeCommune) && etat.commune) {
+      etat.cadrerApres = false;
+      cadrerCarte('commune');
+    }
+  };
   if (!etat.commune) {
     boite.hidden = false;
     if (etatCommune) {
@@ -515,13 +538,13 @@ async function majCadrage({ cadrer = false } = {}) {
     }
     if (liste) liste.innerHTML = '';
     if (note) note.textContent = '';
+    finDeCadrage();
     return;
   }
   boite.hidden = false;
   const c = etat.commune;
   const s = resumeCommune(c, trouve.exact, trouve.distanceKm);
   if (etatCommune) etatCommune.textContent = s;
-  if (cadrer) cadrerCarte('commune');
 
   /* Quartiers : les localités du répertoire qui tombent dans le contour. Ce
      sont des localités connues, pas des quartiers administratifs — la note le
@@ -555,6 +578,7 @@ async function majCadrage({ cadrer = false } = {}) {
       : 'Aucune localité du répertoire ne tombe dans cette commune : cliquez sur la carte '
         + 'pour poser le point vous-même.';
   }
+  finDeCadrage();
 }
 
 /* Les quartiers sur la carte : sans eux, la liste du panneau resterait une

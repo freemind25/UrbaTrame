@@ -5,6 +5,14 @@ versionnage [SemVer](https://semver.org/lang/fr/).
 
 ## [Non publié]
 
+### Corrigé — « Mise au net » : la carte suit la commune qu'on choisit
+
+Défaut introduit puis trouvé en vérifiant la livraison « la commune d'abord » : en passant d'une ville à une autre (recherche, coordonnées), le bandeau annonçait bien la nouvelle commune mais **la carte restait cadrée sur la précédente** — le repère sortait du cadre sans que rien ne le dise.
+
+- Cause : deux appels de cadrage se croisent dès qu'un point change (`majChampsSite` sans recadrage, puis `choisirLieu` avec). Le second trouvait le jeton du premier et cadrait sur l'**ancienne** commune.
+- Correction : un verrou (`cadrageEnCours` / `cadrerApres`) et une règle simple — **changer de commune recadre**, même sans demande explicite ; garder la commune ne bouge pas la vue (un clic sur la carte ne fait pas sauter le cadre).
+- Mesuré au navigateur : El Khroub `viewBox` `325.8 50.4 6.1 7.3` → Constantine `325.9 49.9 5.7 5.1` → retour El Khroub `325.8 50.4 6.1 7.3`, bandeau et quartiers suivant à chaque fois ; 0 erreur JS.
+
 ### Corrigé — « Mise au net » : la commune d'abord, le quartier ensuite
 
 Le défaut était un défaut d'**ordre** : on choisissait un point, la page posait un cercle de 600 m autour, et la ville n'apparaissait jamais. Impossible de situer l'étude dans un quartier.
