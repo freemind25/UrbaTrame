@@ -25,6 +25,11 @@ réclament la CAO, la 3D, le BIM et le SIG.
 
 ## Le parcours
 
+0. **À l'ouverture**, la planche est déjà composée : l'exemple local d'El Khroub
+   (1 577 objets OpenStreetMap, aucun réseau) sert de planche de démonstration, et
+   le bandeau le dit. Une page qui s'ouvre sur « Chargez un site, puis composez la
+   planche » ne montre pas ce qu'elle sait faire — et, en production, un visiteur
+   sans session étudiante n'aurait jamais rien vu d'autre (voir *Déploiement*).
 1. **Le lieu** — trois entrées, dans l'ordre qu'on veut :
    - **recherche de localité** : `/data/communes-dz.json` (GeoNames, 8 334 lieux,
      wilaya et population) ; la recherche ignore accents, casse et apostrophes
@@ -580,7 +585,10 @@ déploiement où l'authentification étudiante est active :
   `HttpOnly` sur la même origine) : la route s'exécute normalement.
 
 La page traduit ces codes en français plutôt que d'afficher « HTTP 401 », et
-rappelle que l'exemple local reste utilisable. En ligne, garder un rayon de
+rappelle que l'exemple local reste utilisable. Un échec de récupération **ne vide
+pas la planche** : celle qui est à l'écran y reste, avec le motif exact et la
+mention que ce ne sont pas les données du point demandé ; le cadre vide ne sert
+plus que de dernier recours, quand il n'y a vraiment rien à montrer. En ligne, garder un rayon de
 **400 à 600 m** : une extraction de 600 m a pris 27 s en local et la fonction
 Vercel est plafonnée à 60 s (`vercel.json`). Le choix du lieu, l'import, les
 trois vues et tous les exports fonctionnent, eux, **sans aucun appel réseau**.
