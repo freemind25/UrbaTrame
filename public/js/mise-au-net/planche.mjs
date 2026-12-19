@@ -1,0 +1,465 @@
+/* Mise au net · composition de la planche à l'échelle
+   ─────────────────────────────────────────────────────────────────────────
+   Transforme les données déjà récupérées par Altiplan (ctx.D, ctx.terrain)
+   en une planche imprimable : 1 unité SVG = 1 millimètre de papier, si bien
+   que le dessin est déjà à l'échelle demandée.
+
+   Trois écritures graphiques sur la même emprise :
+     · site         — plan de situation lisible (bâti, voirie, eau, végétation, courbes)
+     · figure-fond  — bâti noir sur sol blanc
+     · nolli        — bâti gris foncé, espaces publics blancs cernés
+
+   Aucune dépendance au DOM : ce module est évalué aussi bien par la page que
+   par les tests Node. Il réutilise la géométrie d'Altiplan (geometry.mjs) et
+   les courbes de niveau du noyau (exports.mjs + FMEngine.contours) plutôt que
+   de les réécrire. */
+
+import {
+  toLocal, polygonArea, insideShape,
+  clipPolygonToCircle, clipPolygonToSquare, clipPolylineToSquare
+} from '../atelier/geometry.mjs';
+import { courbesDeNiveau, grilleTerrain, equidistance, recadrer } from '../atelier/exports.mjs';
+
+export const PAPERS = Object.freeze({ A4: [297, 210], A3: [420, 297] });
+export const SCALES = Object.freeze([200, 250, 500, 750, 1000, 1250, 1500, 2000, 2500, 3000, 4000, 5000, 10000]);
+export const MARGIN = 12;
+export const STYLES = Object.freeze({
+  site: { fr: 'Plan de site', en: 'Site plan' },
+  'figure-fond': { fr: 'Figure-fond', en: 'Figure-ground' },
+  nolli: { fr: 'Nolli', en: 'Nolli' }
+});
+export const LAYERS = Object.freeze({
+  bati: { fr: 'Bâti', en: 'Buildings' },
+  voirie: { fr: 'Voirie', en: 'Streets' },
+  eau: { fr: 'Eau', en: 'Water' },
+  vegetation: { fr: 'Végétation', en: 'Greenery' },
+  courbes: { fr: 'Courbes', en: 'Contours' },
+  parcelle: { fr: 'Parcelle', en: 'Plot' }
+});
+/* Largeur de chaussée utilisée seulement quand la donnée n'en porte pas. */
+const LARGEURS = Object.freeze({
+  motorway: 18, trunk: 16, primary: 13, secondary: 10, tertiary: 8, residential: 6,
+  living_street: 5, unclassified: 5.5, service: 3.5, pedestrian: 4, footway: 2,
+  path: 1.6, cycleway: 2, steps: 2, track: 3
+});
+
+const esc = value => String(value ?? '')
+  .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+const n1 = v => Math.round(v * 10) / 10;
+const pathDe = (pts, ferme) => {
+  if (!pts || !pts.length) return '';
+  const [x0, y0] = pts[0];
+  let d = `M${n1(x0)},${n1(y0)}`;
+  for (let i = 1; i < pts.length; i++) d += `L${n1(pts[i][0])},${n1(pts[i][1])}`;
+  return d + (ferme ? 'Z' : '');
+};
+
+/* ─────────────────────────── emprise et échelle ─────────────────────────── */
+
+/* Diamètre (ou côté) de l'emprise étudiée, en mètres. */
+export function tailleEmprise(ctx) {
+  const R = Number(ctx?.curR) || 600;
+  return 2 * R;
+}
+
+/* Plus petite échelle (la plus précise) dont la planche contient toute l'emprise. */
+export function echelleAjustee(ctx, o = {}) {
+  const [pw, ph] = formatPapier(o.paper, o.orientation);
+  const dispo = Math.min(pw - 2 * MARGIN, ph - 2 * MARGIN);
+  const besoin = 1000 * tailleEmprise(ctx) / dispo;
+  return SCALES.find(s => s >= besoin) || SCALES[SCALES.length - 1];
+}
+
+export function formatPapier(paper = 'A3', orientation = 'paysage') {
+  const [w, h] = PAPERS[paper] || PAPERS.A3;
+  return String(orientation).startsWith('portrait') ? [h, w] : [w, h];
+}
+
+/* ─────────────────────────── scène en mètres ─────────────────────────── */
+
+/* Ramène bâti, voirie, eau, végétation et courbes dans le repère local
+   (x est, y nord, mètres), découpés à l'emprise — même règle qu'Altiplan. */
+export function scene(ctx, o = {}) {
+  const R = Number(ctx?.curR) || 600;
+  const forme = ctx?.shape === 'square' ? 'square' : 'circle';
+  const origine = { lat: Number(ctx?.sLat) || 0, lon: Number(ctx?.sLng) || 0 };
+  const D = ctx?.D || {};
+  const dans = (x, y) => insideShape(x, y, R, forme);
+  const coupePoly = pts => (forme === 'square' ? clipPolygonToSquare(pts, R) : clipPolygonToCircle(pts, R));
+  const coupeLigne = pts => (forme === 'square' ? clipPolylineToSquare(pts, R) : recadrer(pts, R));
+  const local = g => (Array.isArray(g) ? g : [])
+    .filter(p => Array.isArray(p) && Number.isFinite(p[0]) && Number.isFinite(p[1]))
+    .map(([lat, lon]) => toLocal([lat, lon], origine));
+
+  const garde = nom => !o.couches || o.couches[nom] !== false;
+
+  const bati = [];
+  if (garde('bati')) {
+    for (const b of D.build || []) {
+      const pts = local(b.g);
+      if (pts.length < 3) continue;
+      const anneau = coupePoly(pts);
+      if (!anneau || anneau.length < 3) continue;
+      bati.push({ ring: anneau, h: Number(b.h) > 0 ? Number(b.h) : 0, t: b.t || '', nom: b.nom || '' });
+    }
+  }
+
+  const voirie = [];
+  if (garde('voirie')) {
+    for (const r of D.roads || []) {
+      const pts = local(r.g);
+      if (pts.length < 2) continue;
+      const largeur = Number(r.width) > 0 ? Number(r.width) : (LARGEURS[r.h] || 4);
+      for (const morceau of coupeLigne(pts)) {
+        if (morceau && morceau.length >= 2) {
+          voirie.push({ pts: morceau, largeur, kind: r.h || '', nom: r.n || '' });
+        }
+      }
+    }
+  }
+
+  const eaux = [], verts = [];
+  for (const g of D.green || []) {
+    const pts = local(g.g);
+    if (pts.length < 3) continue;
+    const anneau = coupePoly(pts);
+    if (!anneau || anneau.length < 3) continue;
+    const cible = g.k === 'w' ? eaux : verts;
+    if (g.k === 'w' && !garde('eau')) continue;
+    if (g.k !== 'w' && !garde('vegetation')) continue;
+    cible.push({ ring: anneau, area: polygonArea(anneau), k: g.k });
+  }
+
+  let courbes = [];
+  let altitudes = { min: null, max: null, equi: 0 };
+  if (garde('courbes')) {
+    const T = grilleTerrain(ctx);
+    if (T) {
+      altitudes = { min: T.min, max: T.max, equi: equidistance(T.range, o.equidistance) };
+      for (const c of courbesDeNiveau(T, altitudes.equi, globalThis.FMEngine)) {
+        for (const morceau of coupeLigne(c.pts)) {
+          if (morceau && morceau.length > 1) courbes.push({ pts: morceau, z: c.niveau });
+        }
+      }
+    }
+  }
+
+  /* Emprise : cercle ou carré, tracé en pointillés — ce qui est dessiné
+     au-delà n'a pas été étudié. */
+  const contour = [];
+  const pas = Math.PI / 64;
+  if (forme === 'circle') {
+    for (let a = 0; a < 2 * Math.PI - 1e-9; a += pas) contour.push([Math.cos(a) * R, Math.sin(a) * R]);
+  } else {
+    contour.push([-R, R], [R, R], [R, -R], [-R, -R]);
+  }
+
+  return { bati, voirie, eaux, verts, courbes, altitudes, emprise: { forme, R, contour }, dans };
+}
+
+/* ─────────────────────────── statistiques ─────────────────────────── */
+
+export function statistiques(scene_, parcelle = []) {
+  const bati = scene_.bati || [];
+  const surfaces = bati.reduce((s, b) => s + Math.abs(polygonArea(b.ring)), 0);
+  const hauteurs = bati.filter(b => b.h > 0).map(b => b.h).sort((a, b) => a - b);
+  const voiries = (scene_.voirie || []).reduce((s, v) => s + longueur(v.pts), 0);
+  return {
+    batiments: bati.length,
+    empriseBatie: surfaces,
+    hauteurs: hauteurs.length,
+    hauteurMediane: hauteurs.length ? hauteurs[Math.floor(hauteurs.length / 2)] : null,
+    voirie: voiries,
+    altitudes: scene_.altitudes,
+    parcelle: parcelle.length >= 3 ? Math.abs(polygonArea(parcelle)) : null
+  };
+}
+
+function longueur(pts) {
+  let total = 0;
+  for (let i = 1; i < pts.length; i++) total += Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]);
+  return total;
+}
+
+/* ─────────────────────────── composition de la planche ─────────────────────────── */
+
+/**
+ * Compose la planche.
+ * @param {object} ctx   contexte Altiplan : {sLat, sLng, curR, siteName, shape, D, terrain}
+ * @param {object} o     options de la planche
+ * @returns {{svg:string, scale:number, auto:boolean, emprise:number[], couvre:boolean, stats:object}}
+ */
+export function renderPlanche(ctx, o = {}) {
+  const style = STYLES[o.style] ? o.style : 'site';
+  const [pw, ph] = formatPapier(o.paper, o.orientation);
+  const dw = pw - 2 * MARGIN, dh = ph - 2 * MARGIN;
+  const auto = o.scale === undefined || o.scale === null || o.scale === 'auto';
+  const scale = auto ? echelleAjustee(ctx, o) : Number(o.scale) || 1000;
+  const k = 1000 / scale;                                  // mm par mètre
+  const parcelle = Array.isArray(o.parcelle) ? o.parcelle.filter(p => Array.isArray(p) && p.length >= 2) : [];
+  const scene_ = scene(ctx, o);
+
+  /* Cadrage : la parcelle si elle existe, sinon le centre du site. */
+  let vx = 0, vy = 0;
+  if (parcelle.length) {
+    vx = parcelle.reduce((s, p) => s + p[0], 0) / parcelle.length;
+    vy = parcelle.reduce((s, p) => s + p[1], 0) / parcelle.length;
+  }
+  const cx = MARGIN + dw / 2, cy = MARGIN + dh / 2;
+  const X = mx => cx + (mx - vx) * k;
+  const Y = my => cy - (my - vy) * k;
+  const P = pts => pts.map(([x, y]) => [X(x), Y(y)]);
+
+  const out = [];
+  out.push(`<svg xmlns="http://www.w3.org/2000/svg" width="${pw}mm" height="${ph}mm" `
+    + `viewBox="0 0 ${pw} ${ph}" font-family="Helvetica, Arial, sans-serif" class="man-planche">`);
+  out.push('<defs>');
+  out.push('<pattern id="man-hatch-vert" width="2" height="2" patternTransform="rotate(45)" '
+    + 'patternUnits="userSpaceOnUse"><line x1="0" y1="0" x2="0" y2="2" stroke="#8AA08F" stroke-width="0.3"/></pattern>');
+  out.push('<pattern id="man-hatch-eau" width="3" height="3" patternTransform="rotate(45)" '
+    + 'patternUnits="userSpaceOnUse"><line x1="0" y1="0" x2="0" y2="3" stroke="#9DB9C6" stroke-width="0.25"/></pattern>');
+  out.push(`<clipPath id="man-cadre"><rect x="${MARGIN}" y="${MARGIN}" width="${dw}" height="${dh}"/></clipPath>`);
+  out.push('</defs>');
+  out.push(`<rect x="0" y="0" width="${pw}" height="${ph}" fill="#FFFFFF"/>`);
+  out.push('<g clip-path="url(#man-cadre)">');
+
+  /* ── couches, dans l'ordre de lecture d'un plan ── */
+  if (style === 'site') {
+    out.push(...coucheVerts(scene_, P));
+    out.push(...coucheEaux(scene_, P));
+    out.push(...coucheVoirie(scene_, P, k, '#AEA795', '#FBFAF7'));
+    out.push(...coucheCourbes(scene_, P, o));
+    out.push(...coucheBati(scene_, P, '#D9D4CA', '#2B2A26', 0.22));
+    if (o.equipements) out.push(...coucheEquipements(ctx, P));
+  } else if (style === 'figure-fond') {
+    out.push(...coucheVoirie(scene_, P, k, '#17150F', '#FFFFFF'));
+    out.push(...coucheBati(scene_, P, '#17150F', 'none', 0));
+  } else {
+    out.push(...coucheVoirie(scene_, P, k, '#17150F', '#FFFFFF'));
+    out.push(...coucheBati(scene_, P, '#3A3A38', '#17150F', 0.12));
+  }
+
+  /* Emprise étudiée : en pointillés, jamais confondue avec une limite légale. */
+  out.push('<g id="man-emprise">');
+  out.push(`<path d="${pathDe(P(scene_.emprise.contour), true)}" fill="none" stroke="#6B6660" `
+    + 'stroke-width="0.28" stroke-dasharray="3 2" opacity="0.75"/>');
+  out.push('</g>');
+
+  if (parcelle.length) out.push(...coucheParcelle(P(parcelle), k));
+
+  out.push('</g>');
+
+  /* ── habillage ── */
+  out.push(`<rect x="${MARGIN}" y="${MARGIN}" width="${dw}" height="${dh}" fill="none" `
+    + 'stroke="#17150F" stroke-width="0.35"/>');
+  out.push(...flecheNord(pw, ph));
+  out.push(...echelleGraphique(k, ph, scale));
+  if (o.legende !== false && style === 'site') out.push(...legende(ph, o, scene_, parcelle.length >= 3));
+  if (o.cartouche !== false) {
+    out.push(...cartouche({ pw, ph, scale, auto, paper: o.paper || 'A3',
+      orientation: o.orientation || 'paysage',
+      extW: dw / k, extH: dh / k, ctx, o, style, stats: statistiques(scene_, parcelle) }));
+  }
+  out.push('</svg>');
+
+  const taille = tailleEmprise(ctx);
+  return {
+    svg: out.join(''),
+    scale,
+    auto,
+    emprise: [n1(dw / k), n1(dh / k)],
+    couvre: dw / k >= taille * 0.999 && dh / k >= taille * 0.999,
+    stats: statistiques(scene_, parcelle),
+    style
+  };
+}
+
+/* ─────────────────────────── couches ─────────────────────────── */
+
+function coucheVerts(scene_, P) {
+  const s = ['<g id="man-vegetation">'];
+  for (const v of scene_.verts || []) {
+    const d = pathDe(P(v.ring), true);
+    if (d) s.push(`<path d="${d}" fill="url(#man-hatch-vert)" stroke="#7EA075" stroke-width="0.18" opacity="0.9"/>`);
+  }
+  if (s.length === 1) return [];
+  s.push('</g>');
+  return s;
+}
+
+function coucheEaux(scene_, P) {
+  const s = ['<g id="man-eau">'];
+  for (const w of scene_.eaux || []) {
+    const d = pathDe(P(w.ring), true);
+    if (d) s.push(`<path d="${d}" fill="#CFE0E8" stroke="#7C9AAA" stroke-width="0.25"/>`);
+  }
+  if (s.length === 1) return [];
+  s.push('</g>');
+  return s;
+}
+
+function coucheVoirie(scene_, P, k, bord, fond) {
+  const s = ['<g id="man-voirie">'];
+  for (const v of scene_.voirie || []) {
+    const d = pathDe(P(v.pts), false);
+    if (!d) continue;
+    const larg = Math.max(0.25, v.largeur * k);
+    s.push(`<path d="${d}" fill="none" stroke="${bord}" stroke-width="${larg.toFixed(2)}" `
+      + 'stroke-linecap="round" stroke-linejoin="round"/>');
+    if (fond !== 'none') {
+      s.push(`<path d="${d}" fill="none" stroke="${fond}" stroke-width="${Math.max(0.15, larg * 0.7).toFixed(2)}" `
+        + 'stroke-linecap="round" stroke-linejoin="round"/>');
+    }
+  }
+  if (s.length === 1) return [];
+  s.push('</g>');
+  return s;
+}
+
+function coucheCourbes(scene_, P, o) {
+  const s = ['<g id="man-courbes">'];
+  const equi = scene_.altitudes.equi || 5;
+  for (const c of scene_.courbes || []) {
+    const d = pathDe(P(c.pts), false);
+    if (!d) continue;
+    const majeure = Math.abs(c.z % (equi * 5)) < 1e-6;
+    s.push(`<path d="${d}" fill="none" stroke="${majeure ? '#B08D57' : '#D8C9A8'}" `
+      + `stroke-width="${majeure ? 0.34 : 0.16}"/>`);
+    if (o.etiquettesCourbes && majeure) {
+      const p = P(c.pts)[Math.floor(c.pts.length / 2)];
+      s.push(`<text x="${n1(p[0] + 0.8)}" y="${n1(p[1] - 0.5)}" font-size="1.9" fill="#9A7B4F" `
+        + `stroke="#FFFFFF" stroke-width="0.7" paint-order="stroke">${Math.round(c.z)}</text>`);
+    }
+  }
+  if (s.length === 1) return [];
+  s.push('</g>');
+  return s;
+}
+
+function coucheBati(scene_, P, remplissage, trait, epaisseur) {
+  const s = ['<g id="man-bati">'];
+  for (const b of scene_.bati || []) {
+    const d = pathDe(P(b.ring), true);
+    if (!d) continue;
+    const styleTrait = trait === 'none' ? '' : ` stroke="${trait}" stroke-width="${epaisseur}"`;
+    s.push(`<path d="${d}" fill="${remplissage}"${styleTrait}/>`);
+  }
+  if (s.length === 1) return [];
+  s.push('</g>');
+  return s;
+}
+
+function coucheEquipements(ctx, P) {
+  const s = ['<g id="man-equipements">'];
+  const origine = { lat: Number(ctx.sLat) || 0, lon: Number(ctx.sLng) || 0 };
+  for (const p of (ctx.D?.pois || []).slice(0, 60)) {
+    if (!Number.isFinite(p.lat) || !Number.isFinite(p.lon)) continue;
+    const [x, y] = toLocal([p.lat, p.lon], origine);
+    const [px, py] = P([[x, y]])[0];
+    s.push(`<circle cx="${n1(px)}" cy="${n1(py)}" r="0.9" fill="#B8573A"/>`);
+    if (p.nom) s.push(`<text x="${n1(px + 1.6)}" y="${n1(py + 0.8)}" font-size="1.7" fill="#6B4A38">`
+      + `${esc(String(p.nom).slice(0, 24))}</text>`);
+  }
+  if (s.length === 1) return [];
+  s.push('</g>');
+  return s;
+}
+
+function coucheParcelle(ptsPapier, k) {
+  const aire = Math.abs(polygonArea(ptsPapier.map(([x, y]) => [x / k, -y / k])));
+  const cxP = ptsPapier.reduce((s, p) => s + p[0], 0) / ptsPapier.length;
+  const cyP = ptsPapier.reduce((s, p) => s + p[1], 0) / ptsPapier.length;
+  const s = ['<g id="man-parcelle">'];
+  s.push(`<path d="${pathDe(ptsPapier, true)}" fill="#B8573A" fill-opacity="0.10" stroke="#B8573A" stroke-width="0.7"/>`);
+  for (const [x, y] of ptsPapier) s.push(`<circle cx="${n1(x)}" cy="${n1(y)}" r="0.8" fill="#B8573A"/>`);
+  s.push(`<rect x="${n1(cxP - 15)}" y="${n1(cyP - 3)}" width="30" height="5" fill="#FFFFFF" `
+    + 'fill-opacity="0.88" stroke="#B8573A" stroke-width="0.25"/>');
+  s.push(`<text x="${n1(cxP)}" y="${n1(cyP + 0.7)}" font-size="2.4" fill="#8E3F27" text-anchor="middle">`
+    + `${arrondi(aire)} m²</text>`);
+  s.push('</g>');
+  return s;
+}
+
+const arrondi = v => Math.round(v).toString().replace(/\B(?=(\d{3})+(?!\d))/g, ' ');
+
+/* ─────────────────────────── habillage ─────────────────────────── */
+
+function flecheNord(pw) {
+  const x = pw - MARGIN - 12, y = MARGIN + 12;
+  return [
+    '<g id="man-nord">',
+    `<circle cx="${x}" cy="${y}" r="7" fill="#FFFFFF" fill-opacity="0.92" stroke="#17150F" stroke-width="0.25"/>`,
+    `<path d="M${x},${y - 5.4} L${x + 2.4},${y + 3.6} L${x},${y + 1.8} L${x - 2.4},${y + 3.6} Z" fill="#17150F"/>`,
+    `<text x="${x}" y="${y - 7.6}" font-size="2.6" text-anchor="middle" fill="#17150F">N</text>`,
+    '</g>'
+  ];
+}
+
+function echelleGraphique(k, ph, scale) {
+  const vise = 60;                                        // mm visés
+  const metres = [1, 2, 5, 10, 20, 25, 50, 100, 200, 250, 500, 1000]
+    .reduce((meilleur, v) => (Math.abs(v - vise / k) < Math.abs(meilleur - vise / k) ? v : meilleur), 1);
+  const lg = metres * k, x0 = MARGIN + 4, y0 = ph - MARGIN - 8;
+  return [
+    '<g id="man-echelle">',
+    `<rect x="${n1(x0)}" y="${n1(y0)}" width="${n1(lg / 2)}" height="2.2" fill="#17150F"/>`,
+    `<rect x="${n1(x0 + lg / 2)}" y="${n1(y0)}" width="${n1(lg / 2)}" height="2.2" fill="#FFFFFF" `
+    + 'stroke="#17150F" stroke-width="0.2"/>',
+    `<text x="${n1(x0)}" y="${n1(y0 - 1.4)}" font-size="2.1" fill="#17150F">0</text>`,
+    `<text x="${n1(x0 + lg)}" y="${n1(y0 - 1.4)}" font-size="2.1" fill="#17150F" text-anchor="middle">${metres} m</text>`,
+    `<text x="${n1(x0)}" y="${n1(y0 + 5.2)}" font-size="2.8" fill="#17150F">1 : ${scale}</text>`,
+    '</g>'
+  ];
+}
+
+function legende(ph, o, scene_, avecParcelle) {
+  const items = [];
+  if (o.couches?.bati !== false) items.push(['bâti', '#D9D4CA', '#2B2A26']);
+  if (o.couches?.voirie !== false) items.push(['voirie', '#B8B1A2', '#B8B1A2']);
+  if (o.couches?.vegetation !== false && scene_.verts.length) items.push(['végétation', '#B8D9A8', '#7EA075']);
+  if (o.couches?.eau !== false && scene_.eaux.length) items.push(['eau', '#CFE0E8', '#7C9AAA']);
+  if (o.couches?.courbes !== false && scene_.courbes.length) items.push(['courbes', '#D8C9A8', '#B08D57']);
+  if (avecParcelle) items.push(['parcelle', '#EFD9D1', '#B8573A']);
+  if (!items.length) return [];
+  const n = items.length, x = MARGIN + 4, y = ph - MARGIN - 12 - n * 4.4;
+  const s = ['<g id="man-legende">'];
+  s.push(`<rect x="${n1(x - 1.5)}" y="${n1(y - 2.2)}" width="34" height="${n1(n * 4.4 + 2.4)}" `
+    + 'fill="#FFFFFF" fill-opacity="0.85" stroke="#DED8CC" stroke-width="0.15"/>');
+  items.forEach(([label, fond, trait], i) => {
+    const yy = y + i * 4.4;
+    s.push(`<rect x="${n1(x)}" y="${n1(yy)}" width="3.2" height="2.4" fill="${fond}" `
+      + `stroke="${trait}" stroke-width="0.18"/>`);
+    s.push(`<text x="${n1(x + 4.6)}" y="${n1(yy + 2)}" font-size="2.1" fill="#3A3A38">${label}</text>`);
+  });
+  s.push('</g>');
+  return s;
+}
+
+function cartouche(p) {
+  const { pw, ph, scale, auto, paper, orientation, extW, extH, ctx, o, style, stats } = p;
+  const cw = 122, ch = 36;
+  const x0 = pw - MARGIN - cw, y0 = ph - MARGIN - ch;
+  const lat = Number(ctx?.sLat) || 0, lon = Number(ctx?.sLng) || 0;
+  const titre = o.titre || 'Mise au net';
+  const lieu = o.lieu || ctx?.siteName || '';
+  const auteur = [o.auteur, o.groupe].filter(Boolean).join(' · ');
+  const s = ['<g id="man-cartouche">'];
+  s.push(`<rect x="${x0}" y="${y0}" width="${cw}" height="${ch}" fill="#FFFFFF" stroke="#17150F" stroke-width="0.4"/>`);
+  s.push(`<rect x="${x0}" y="${y0}" width="${cw}" height="9" fill="#17150F"/>`);
+  s.push(`<text x="${x0 + 3}" y="${y0 + 5.5}" font-size="3.2" fill="#FFFFFF" letter-spacing="0.3">`
+    + `URBATRAME · MISE AU NET · ${esc(STYLES[style].fr).toUpperCase()}</text>`);
+  s.push(`<text x="${x0 + 3}" y="${y0 + 15}" font-size="3.6" fill="#17150F">${esc(String(titre).slice(0, 52))}</text>`);
+  s.push(`<text x="${x0 + 3}" y="${y0 + 19.8}" font-size="2.3" fill="#5B5750">${esc(String(lieu).slice(0, 70))}</text>`);
+  s.push(`<line x1="${x0}" y1="${y0 + 22}" x2="${x0 + cw}" y2="${y0 + 22}" stroke="#C9C4BA" stroke-width="0.25"/>`);
+  s.push(`<text x="${x0 + 3}" y="${y0 + 25.6}" font-size="2.2" fill="#5B5750">`
+    + `1 : ${scale}${auto ? ' (auto)' : ''} · ${paper} ${orientation} · emprise ${Math.round(extW)} × ${Math.round(extH)} m</text>`);
+  s.push(`<text x="${x0 + 3}" y="${y0 + 29}" font-size="2.2" fill="#5B5750">`
+    + `${lat.toFixed(5)} N · ${lon.toFixed(5)} E`
+    + (stats.altitudes.min !== null ? ` · ${Math.round(stats.altitudes.min)}–${Math.round(stats.altitudes.max)} m` : '')
+    + '</text>');
+  s.push(`<text x="${x0 + 3}" y="${y0 + 33}" font-size="2.2" fill="#17150F">${esc(auteur.slice(0, 56))}</text>`);
+  s.push(`<text x="${x0 + cw - 3}" y="${y0 + 33}" font-size="1.9" fill="#8A857C" text-anchor="end">`
+    + 'fonds non officiels</text>');
+  s.push('</g>');
+  return s;
+}

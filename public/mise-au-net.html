@@ -1,0 +1,166 @@
+<!DOCTYPE html>
+<html lang="fr" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mise au net — planche à l'échelle · UrbaTrame</title>
+<meta name="description" content="Mise au net : composer la planche à l'échelle du site (plan de site, figure-fond, Nolli), dessiner la parcelle et exporter en DXF, SVG et PNG.">
+<link rel="icon" href="/favicon.svg">
+<link rel="stylesheet" href="/tokens.css?v=20261108bot1">
+<link rel="stylesheet" href="/mise-au-net.css?v=20261126man1">
+</head>
+<body>
+<header class="man-top">
+  <a class="man-brand" href="/">
+    <img src="/urbatrame-emblem.webp" width="34" height="34" alt="">
+    <span class="man-brand-word">UrbaTrame<small>Mise au net</small></span>
+  </a>
+  <nav class="man-nav" aria-label="Navigation UrbaTrame">
+    <a class="man-back" href="/">Analyses urbaines</a>
+    <a href="/atelier.html">Atelier topographique <span>· Altiplan</span></a>
+    <a class="man-current" href="/mise-au-net.html" aria-current="page">Mise au net</a>
+    <a href="/atelier-analyse.html">Atelier d’analyse</a>
+    <a href="/atelier-archi.html">Analyse architecturale</a>
+    <a href="/atelier-cartographique.html">Atelier cartographique</a>
+    <a href="/cadrage-spatial.html">Cadrage spatial</a>
+    <a href="/bibliotheque-cartes.html">Cartes anciennes</a>
+  </nav>
+</header>
+
+<main class="man-wrap">
+
+  <!-- ───────────────────────── réglages ───────────────────────── -->
+  <aside class="man-col">
+    <section class="man-panel">
+      <h2 class="man-step"><span>1</span> Le site</h2>
+      <p class="man-hint">Les données sont celles d’Altiplan : OpenStreetMap et modèle de terrain.
+        L’exemple d’El Khroub fonctionne sans réseau.</p>
+      <button id="man-sample" class="man-btn man-btn-primary">Charger l’exemple · El Khroub</button>
+      <div class="man-grid2">
+        <label>Latitude<input id="man-lat" type="number" step="0.0001" value="36.2642"></label>
+        <label>Longitude<input id="man-lon" type="number" step="0.0001" value="6.6969"></label>
+      </div>
+      <div class="man-grid2">
+        <label>Rayon (m)<input id="man-radius" type="number" min="150" max="1500" step="50" value="600"></label>
+        <label>Emprise
+          <select id="man-shape"><option value="circle">circulaire</option><option value="square">carrée</option></select>
+        </label>
+      </div>
+      <button id="man-load" class="man-btn">Récupérer ce site</button>
+      <p id="man-site-state" class="man-state" role="status" aria-live="polite">Aucune donnée chargée.</p>
+    </section>
+
+    <section class="man-panel">
+      <h2 class="man-step"><span>2</span> L’écriture</h2>
+      <div class="man-chips" id="man-styles" role="radiogroup" aria-label="Écriture graphique">
+        <button class="man-chip on" data-style="site" role="radio" aria-checked="true">Plan de site</button>
+        <button class="man-chip" data-style="figure-fond" role="radio" aria-checked="false">Figure-fond</button>
+        <button class="man-chip" data-style="nolli" role="radio" aria-checked="false">Nolli</button>
+      </div>
+      <div class="man-chips" id="man-layers">
+        <button class="man-chip on" data-layer="bati">bâti</button>
+        <button class="man-chip on" data-layer="voirie">voirie</button>
+        <button class="man-chip on" data-layer="eau">eau</button>
+        <button class="man-chip on" data-layer="vegetation">végétation</button>
+        <button class="man-chip on" data-layer="courbes">courbes</button>
+        <button class="man-chip" data-layer="equipements">équipements</button>
+      </div>
+      <div class="man-chips">
+        <button class="man-chip" id="man-labels">altitudes sur les courbes</button>
+      </div>
+      <div class="man-grid3">
+        <label>Format
+          <select id="man-paper"><option>A4</option><option selected>A3</option></select></label>
+        <label>Orientation
+          <select id="man-ori"><option value="paysage" selected>paysage</option><option value="portrait">portrait</option></select></label>
+        <label>Échelle
+          <select id="man-scale">
+            <option value="auto" selected>auto</option>
+            <option value="500">1 : 500</option>
+            <option value="1000">1 : 1 000</option>
+            <option value="2000">1 : 2 000</option>
+            <option value="5000">1 : 5 000</option>
+          </select></label>
+      </div>
+    </section>
+
+    <section class="man-panel">
+      <h2 class="man-step"><span>3</span> La parcelle</h2>
+      <div class="man-row">
+        <button id="man-draw" class="man-btn">Dessiner sur la planche</button>
+        <button id="man-clear" class="man-btn">Effacer</button>
+      </div>
+      <p id="man-parcel" class="man-parcel">Aucun point — « Dessiner », puis cliquez sur la planche.</p>
+    </section>
+
+    <section class="man-panel">
+      <h2 class="man-step"><span>4</span> Le cartouche</h2>
+      <label>Titre<input id="man-title" type="text" value="Plan de site" maxlength="52"></label>
+      <label>Lieu<input id="man-place" type="text" value="El Khroub, Constantine" maxlength="70"></label>
+      <div class="man-grid2">
+        <label>Auteur<input id="man-author" type="text" placeholder="nom, prénom" maxlength="30"></label>
+        <label>Groupe<input id="man-group" type="text" placeholder="Atelier 3" maxlength="24"></label>
+      </div>
+    </section>
+  </aside>
+
+  <!-- ───────────────────────── planche ───────────────────────── -->
+  <section class="man-stage">
+    <div class="man-bar">
+      <button id="man-render" class="man-btn man-btn-primary">Actualiser la planche</button>
+      <button id="man-compare" class="man-btn">Comparer les 3 écritures</button>
+      <span id="man-status" class="man-hint" role="status" aria-live="polite"></span>
+    </div>
+    <div id="man-sheet" class="man-sheet">
+      <p class="man-empty">Chargez un site, puis composez la planche.<br>
+        <span>Le dessin est produit en millimètres de papier : il est déjà à l’échelle.</span></p>
+    </div>
+    <div id="man-compare-box" class="man-compare" hidden></div>
+  </section>
+
+  <!-- ───────────────────────── droite ───────────────────────── -->
+  <aside class="man-col man-col-right">
+    <section class="man-panel">
+      <h2 class="man-step">Le site</h2>
+      <dl id="man-stats" class="man-stats"><div><dt>bâti</dt><dd>—</dd></div></dl>
+      <p class="man-warn">Fonds non officiels : OpenStreetMap (ODbL) et modèle de terrain.
+        Cette planche ne remplace ni un extrait cadastral ni un levé de géomètre ; la parcelle
+        dessinée ici n’a aucune valeur juridique.</p>
+    </section>
+
+    <section class="man-panel">
+      <h2 class="man-step">Exporter</h2>
+      <div class="man-exports">
+        <button id="man-dxf" class="man-btn" disabled title="CAO">DXF (CAO)</button>
+        <button id="man-svg" class="man-btn" disabled>SVG</button>
+        <button id="man-png" class="man-btn" disabled>PNG 300 dpi</button>
+        <button id="man-print" class="man-btn" disabled>Imprimer / PDF</button>
+      </div>
+      <p class="man-hint">DXF R12 en mètres, calques séparés (BATI, VOIRIE, EAU, VERT, COURBES,
+        PARCELLE) : il s’ouvre dans AutoCAD, QCAD, ArchiCAD, Illustrator. La coupe et la maquette
+        restent dans l’Atelier topographique.</p>
+      <p id="man-export-state" class="man-state" role="status" aria-live="polite"></p>
+    </section>
+
+    <section class="man-panel">
+      <h2 class="man-step">Méthode</h2>
+      <ol class="man-method">
+        <li>Choisir le lieu et l’emprise — la même emprise que celle étudiée dans Altiplan.</li>
+        <li>Choisir l’écriture : <b>plan de site</b> (lecture complète), <b>figure-fond</b>
+          (la figure du bâti), <b>Nolli</b> (les espaces publics).</li>
+        <li>Dessiner la parcelle : sa surface est calculée et portée au cartouche.</li>
+        <li>Imprimer ou exporter en DXF pour poursuivre le dessin en CAO.</li>
+      </ol>
+      <p class="man-hint">L’échelle « auto » retient la plus précise des échelles courantes qui
+        contient toute l’emprise ; une échelle imposée peut ne couvrir qu’une partie du site —
+        c’est alors écrit au cartouche.</p>
+    </section>
+  </aside>
+</main>
+
+<div id="man-toast" class="man-toast" role="status" aria-live="polite"></div>
+
+<script src="/js/atelier/engine.js?v=20261108bot1"></script>
+<script type="module" src="/js/mise-au-net/page.mjs?v=20261126man1"></script>
+</body>
+</html>
