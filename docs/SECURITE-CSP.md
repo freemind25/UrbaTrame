@@ -83,6 +83,16 @@ Deux réglages ont été **ajoutés après mesure**, et non par précaution :
 `https://vercel.live` pour l'outil de commentaires des aperçus Vercel, qui
 injecte son script et son iframe dans la page.
 
+**Vérification sur l'aperçu Vercel** (déploiement de la branche
+`feat/mise-au-net-lot4-dxf-gltf-calage`, en-têtes servis par Vercel) :
+
+| Épreuve | Résultat |
+|---|---|
+| en-têtes présents | `content-security-policy`, `permissions-policy`, `referrer-policy`, `strict-transport-security`, `x-frame-options` |
+| 10 pages chargées puis attendues 6 s | **0 violation CSP, 0 requête échouée** |
+| parcours Mise au net sous CSP | glTF texte → 12 triangles · DXF → 1 face 3D + 1 contour extrudé à 9 m · calage dans la parcelle → 105,6 × 30,2 m · **PDF A3 écrit (1 345 tracés, 23 textes)** · 0 `pageerror` |
+| outil de commentaires Vercel | **autorisé mais non observé** : le script `vercel.live` n'est injecté que pour une session identifiée Vercel, ce que n'est pas une session Playwright anonyme. La permission est là pour l'usage réel ; elle n'a pas pu être exercée ici. |
+
 ## Ce qu'elle ne fait pas, et pourquoi c'est écrit
 
 - **`connect-src` laisse passer `https:` et `wss:`.** C'est une décision : l'atelier
