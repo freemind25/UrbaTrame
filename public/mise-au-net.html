@@ -50,6 +50,23 @@
         aria-label="Carte d’Algérie : un clic fixe la position du site">
         <p class="man-map-hint">Chargement de la carte…</p>
       </div>
+      <div class="man-map-actions">
+        <button id="man-map-commune" class="man-btn man-btn-small" disabled
+          title="Cadrer la carte sur le contour de la commune">Voir la commune</button>
+        <button id="man-map-pays" class="man-btn man-btn-small"
+          title="Revenir à la carte de l’Algérie">Vue du pays</button>
+      </div>
+
+      <!-- Le cadrage, dans l'ordre : la commune donne le périmètre de la ville,
+           le quartier donne le point de départ de l'étude. -->
+      <div id="man-cadre" class="man-cadre" hidden>
+        <p class="man-export-titre">La commune</p>
+        <p id="man-commune-state" class="man-hint" role="status" aria-live="polite">—</p>
+        <p class="man-export-titre" id="man-quartier-titre">Le quartier</p>
+        <div class="man-chips man-quartiers" id="man-quartiers" role="group"
+          aria-label="Quartiers de la commune"></div>
+        <p id="man-quartiers-note" class="man-hint"></p>
+      </div>
 
       <div class="man-grid2">
         <label>Latitude<input id="man-lat" type="number" step="0.0001" value="36.2642"></label>
@@ -380,6 +397,6 @@
 <div id="man-toast" class="man-toast" role="status" aria-live="polite"></div>
 
 <script src="/js/atelier/engine.js?v=20261108bot1"></script>
-<script type="module" src="/js/mise-au-net/page.mjs?v=20261126man9"></script>
+<script type="module" src="/js/mise-au-net/page.mjs?v=20261126man10"></script>
 </body>
 </html>

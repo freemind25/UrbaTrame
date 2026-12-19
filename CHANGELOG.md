@@ -5,6 +5,19 @@ versionnage [SemVer](https://semver.org/lang/fr/).
 
 ## [Non publié]
 
+### Corrigé — « Mise au net » : la commune d'abord, le quartier ensuite
+
+Le défaut était un défaut d'**ordre** : on choisissait un point, la page posait un cercle de 600 m autour, et la ville n'apparaissait jamais. Impossible de situer l'étude dans un quartier.
+
+- **La commune** : dès qu'un point est choisi (recherche, clic sur la carte, coordonnées, position), la page retrouve la commune qui le contient et **cadre la carte sur son contour**. Le bandeau donne nom, wilaya, surface, rayon d'ordre de grandeur et la source (« contour GADM simplifié, non officiel »). Point hors de tout contour → c'est dit ; à moins de 30 km, la commune la plus proche est proposée **en l'annonçant comme telle**.
+- **Le quartier** : les localités du répertoire GeoNames **comprises dans le contour** sont proposées en pastilles (nom, population ou « localité »), positionnées sur la carte. Un clic pose le point du site dessus ; on peut aussi cliquer ailleurs dans le contour. La note précise que ce sont des localités connues, **pas un découpage administratif de quartiers**.
+- **Deux vues de carte** : « Voir la commune » et « Vue du pays ». Au chargement, la carte ouvre sur la commune — c'est le « périmètre global de la ville » qui manquait. Le décor (pastilles de chefs-lieux, anneau de zone, épaisseur des traits) suit le cadrage, sinon les repères du pays devenaient des disques géants à l'échelle communale.
+- **Données** : `public/data/communes-dz-limites.json` — **1 504 communes**, contours GADM 4.1 niveau 2 simplifiés (Douglas-Peucker 0,0006°), **1,26 Mo**, reconstruit par `tools/build-communes-limites.mjs` (CC BY 4.0, contour non officiel, jamais exporté comme cadastre). Noms recollés (« ElKhroub » → « El Khroub »).
+- **Ce que le contour n'est pas** : l'emprise chargée. Les données OSM s'arrêtent à 3 000 m de diamètre, une commune en fait 15 km — le contour cadre la vue, la zone d'étude reste un disque, un carré ou un rectangle dessiné dedans.
+- **15 tests de plus** (`test/cadrage-commune.test.mjs`) : géométrie (point dans l'anneau, aires, distances), fichier livré (1 504 communes, El Khroub à 260,76 km²), localités retenues toutes dans le contour et aucune hors commune, cadrage. Suite à **1 194 tests**.
+- **Défaut trouvé en vérifiant** : la couche de contour de la carte portait `id="man-map-commune"`, le même que le bouton « Voir la commune » — `querySelector` renvoyait le tracé et le bouton devenait introuvable. Renommé `man-map-contour`.
+- Mesuré au navigateur : carte cadrée au chargement sur El Khroub (260,8 km², `viewBox` `325.8 50.4 6.1 7.3` contre `0 0 420 470` pour le pays), **6 localités** proposées, clic sur « Douar Kassandji » → point en 36,2072 / 6,5997, 0 erreur JS.
+
 ### Ajouté — « Mise au net » : formats A2, A1 et A0 (voir et imprimer), lot ZIP, géodonnées
 
 Trois manques de la planche, corrigés et mesurés.

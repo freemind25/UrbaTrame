@@ -352,6 +352,50 @@ Mesures relevées sur l'exemple d'El Khroub : plan A2 paysage → 594 × 420 mm,
 1 331 tracés, 16 textes, 707 Ko ; axonométrie A2 → 13 223 tracés, 1,6 Mo ;
 coupe A3 → 42 tracés, 37 textes, 14 Ko.
 
+## La commune, puis le quartier
+
+L'ordre de la page était faux : on choisissait un point, la page posait un
+cercle de 600 m autour, et **la ville n'apparaissait jamais**. Impossible, donc,
+de situer l'étude dans un quartier — le seul cadre était un disque de 1 200 m
+posé sur un chef-lieu.
+
+La sélection se fait maintenant en deux temps, et le premier est la commune :
+
+1. **La commune** — dès qu'un point est choisi (recherche, clic sur la carte,
+   coordonnées, position), la page retrouve **la commune qui contient ce point**
+   et la carte se cadre sur son contour. Le bandeau donne son nom, sa wilaya, sa
+   surface, un rayon d'ordre de grandeur et la source : *contour GADM simplifié,
+   non officiel*. Si le point tombe hors de tout contour (au large, par exemple),
+   la page le dit au lieu de deviner ; à moins de 30 km elle propose la commune
+   la plus proche, en l'annonçant comme telle.
+2. **Le quartier** — les **localités du répertoire GeoNames qui tombent dans le
+   contour** sont proposées en pastilles (nom, population ou « localité »), avec
+   leur position sur la carte. Un clic pose le point du site dessus ; on peut
+   aussi cliquer n'importe où dans le contour. Ce sont des localités connues, pas
+   un découpage administratif de quartiers : la note sous la liste le dit.
+
+Ce que le contour communal **n'est pas** : l'emprise chargée. Les données OSM
+s'arrêtent à 3 000 m de diamètre (plafond du service), une commune en fait 15 km.
+Le contour cadre la vue et sert de repère ; la zone d'étude reste un disque, un
+carré ou un rectangle dessiné dedans, avec ses 150 à 1 500 m de rayon.
+
+**Données.** `public/data/communes-dz-limites.json` — 1 504 communes, contours
+GADM 4.1 niveau 2 simplifiés (Douglas-Peucker, 0,0006°), 1,26 Mo, reconstruit par
+`tools/build-communes-limites.mjs` à partir du GeoJSON publié par GADM. Licence
+CC BY 4.0, **contour non officiel** : il ne vaut pas limite administrative et
+n'est jamais exporté comme cadastre.
+
+**Mesures** (navigateur, serveur local) : au chargement, la carte s'ouvre cadrée
+sur la commune du point courant — El Khroub, Constantine, **260,8 km²**,
+`viewBox` `325.8 50.4 6.1 7.3` au lieu du pays `0 0 420 470` ; **6 localités**
+proposées dans le contour (El Khroub 90,1 k hab., puis Douar Kassandji, Douar
+Sidi Ben Merouach, Guettar el Aich, Lambleche, Platriere) ; un clic sur « Douar
+Kassandji » pose le point en 36,2072 / 6,5997 et la zone reprend sa taille de
+quartier ; « Vue du pays » revient à `0 0 420 470`, « Voir la commune » recadre ;
+0 erreur JS. Côté Node : `test/cadrage-commune.test.mjs` (15 tests) vérifie la
+géométrie, le fichier livré (1 504 communes, El Khroub à 260,76 km²), les
+localités retenues (toutes dans le contour, aucune hors commune) et le cadrage.
+
 ## Les formats : composer, voir, imprimer
 
 La série A est complète — **A4, A3, A2, A1, A0**, paysage ou portrait — et le
