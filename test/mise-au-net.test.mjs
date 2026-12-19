@@ -7,10 +7,16 @@ import { loadKernel, makeCtx } from '../tools/atelier/kernel.mjs';
 import {
   renderPlanche, scene, statistiques, echelleAjustee, formatPapier, tailleEmprise, MARGIN,
   renderAxo, renderCoupe, axeParDefaut, localVersGeo,
-  PAPERS, SCALES, QUADRANTS, formeEmprise, demiEmprise, dimensionsEmprise, altitudeCentre
+  PAPERS, SCALES, QUADRANTS, formeEmprise, demiEmprise, dimensionsEmprise, altitudeCentre,
+  rotationPlan, pointPapierVersLocal
 } from '../public/js/mise-au-net/planche.mjs';
 import {
-  insideRect, insideEmprise, clipPolygonToRect, clipSegmentToRect, clipPolylineToRect
+  jourDeLAnnee, soleilDeSite, decalageOmbre, longueurOmbre, ombreDeRing,
+  legendeSoleil, vecteurSoleil, SOLEIL_DEFAUT
+} from '../public/js/mise-au-net/soleil.mjs';
+import {
+  insideRect, insideEmprise, clipPolygonToRect, clipSegmentToRect, clipPolylineToRect,
+  clipPolygonToCircle
 } from '../public/js/atelier/geometry.mjs';
 import { dxfMiseAuNet } from '../public/js/mise-au-net/export-dxf.mjs';
 import { modeleDeScene, vueAxon, altitudeLocale, hauteurDeReference } from '../public/js/mise-au-net/modele3d.mjs';
@@ -815,5 +821,225 @@ describe('mise au net · projet avec emprise rectangulaire', () => {
     assert.equal(lu.options.equidistance, 2);
     assert.equal(formeSauvee('rect'), 'rect');
     assert.equal(formeSauvee('polygone'), 'circle');
+  });
+});
+
+/* ───────────────────────── itération 10 : soleil, ombres, rotation ───────────────────────── */
+
+describe('soleil · position calculée sur le site', () => {
+  test('le jour de l’année se lit sans passer par le fuseau', () => {
+    assert.equal(jourDeLAnnee('2026-06-21'), 172);
+    assert.equal(jourDeLAnnee('2026-01-01'), 1);
+    assert.equal(jourDeLAnnee('2026-12-21'), 355);
+    assert.equal(jourDeLAnnee('2024-03-01'), 61);              // année bissextile
+    assert.equal(jourDeLAnnee('n’importe quoi'), 172);         // repli : 21 juin
+    assert.equal(jourDeLAnnee('2026-13-45'), 172);
+  });
+
+  test('à midi solaire le soleil est au sud, et plus haut en juin qu’en décembre', () => {
+    const juin = soleilDeSite(ctx, { soleil: { date: '2026-06-21', heure: 12 } });
+    assert.equal(juin.source, 'calculé');
+    assert.ok(Math.abs(juin.azimut - 180) <= 1, `azimut ${juin.azimut}`);
+    const dec = soleilDeSite(ctx, { soleil: { date: '2026-12-21', heure: 12 } });
+    assert.ok(juin.hauteur > dec.hauteur + 20, `${juin.hauteur} vs ${dec.hauteur}`);
+    /* El Khroub (36,26° N) : environ 77° de hauteur au solstice d'été */
+    assert.ok(juin.hauteur > 70 && juin.hauteur < 82, `hauteur ${juin.hauteur}`);
+  });
+
+  test('le matin, le soleil est à l’est ; l’après-midi à l’ouest', () => {
+    const matin = soleilDeSite(ctx, { soleil: { date: '2026-06-21', heure: 8 } });
+    const soir = soleilDeSite(ctx, { soleil: { date: '2026-06-21', heure: 16 } });
+    assert.ok(matin.azimut < 160 && matin.azimut > 40, `matin ${matin.azimut}`);
+    assert.ok(soir.azimut > 200 && soir.azimut < 330, `soir ${soir.azimut}`);
+    assert.ok(matin.hauteur < 60 && soir.hauteur < 60);
+  });
+
+  test('un forçage manuel est respecté et annoncé comme tel', () => {
+    const s = soleilDeSite(ctx, { soleil: { azimut: 135, hauteur: 60, date: '2026-06-21', heure: 10 } });
+    assert.equal(s.source, 'forcé');
+    assert.equal(s.azimut, 135);
+    assert.equal(s.hauteur, 60);
+    assert.match(legendeSoleil(s), /imposé/);
+  });
+
+  test('la légende dit la date, l’heure et les angles', () => {
+    const s = soleilDeSite(ctx, { soleil: { date: '2026-06-21', heure: 10 } });
+    const texte = legendeSoleil(s);
+    assert.match(texte, /21\/06\/2026/);
+    assert.match(texte, /10h00/);
+    assert.match(texte, /azimut \d+°/);
+    assert.match(texte, /hauteur \d+°/);
+  });
+});
+
+describe('soleil · ombres portées', () => {
+  test('l’ombre s’éloigne du soleil et mesure h / tan(hauteur)', () => {
+    assert.ok(Math.abs(longueurOmbre(10, 45) - 10) < 1e-9);
+    assert.ok(Math.abs(longueurOmbre(20, 45) - 20) < 1e-9);
+    /* soleil au sud (azimut 180) : l'ombre part vers le nord */
+    const [ox, oy] = decalageOmbre(10, { azimut: 180, hauteur: 45 });
+    assert.ok(Math.abs(ox) < 1e-9);
+    assert.ok(Math.abs(oy - 10) < 1e-9, `oy ${oy}`);
+    /* soleil à l'est (90) : l'ombre part vers l'ouest */
+    const [ex] = decalageOmbre(10, { azimut: 90, hauteur: 45 });
+    assert.ok(Math.abs(ex + 10) < 1e-9, `ox ${ex}`);
+    /* un soleil bas allonge l'ombre */
+    assert.ok(longueurOmbre(10, 15) > longueurOmbre(10, 60) * 3);
+  });
+
+  test('un anneau donne son emprise au sol plus un quadrilatère par arête', () => {
+    const carre = [[0, 0], [10, 0], [10, 10], [0, 10]];
+    const ombres = ombreDeRing(carre, 6, { azimut: 180, hauteur: 45 });
+    assert.equal(ombres.length, 5);
+    assert.deepEqual(ombres[0], carre);                        // l'emprise elle-même
+    for (const quad of ombres.slice(1)) {
+      assert.equal(quad.length, 4);
+      for (const [x, y] of quad) assert.ok(Number.isFinite(x) && Number.isFinite(y));
+    }
+    assert.deepEqual(ombreDeRing([[0, 0], [1, 1]], 6, { azimut: 0, hauteur: 45 }), []);
+  });
+
+  test('le plan porte les ombres, dans un seul tracé, et sait les couper', () => {
+    const avec = renderPlanche(ctx, { scale: 'auto', paper: 'A3' });
+    assert.match(avec.svg, /id="man-ombres"/);
+    assert.equal(nombre(avec.svg, /id="man-ombres"/g), 1);
+    assert.equal(nombre(avec.svg.match(/<g id="man-ombres"[\s\S]*?<\/g>/)[0], /<path /g), 1);
+    assert.match(avec.svg, /ombres portées · soleil/);
+    const sans = renderPlanche(ctx, { scale: 'auto', paper: 'A3', ombres: false });
+    assert.doesNotMatch(sans.svg, /id="man-ombres"/);
+    assert.doesNotMatch(sans.svg, /ombres portées/);
+    /* ombres d'un matin d'hiver : autre dessin, autres angles */
+    const hiver = renderPlanche(ctx, { scale: 'auto', paper: 'A3', soleil: { date: '2026-12-21', heure: 9 } });
+    assert.notEqual(hiver.svg, avec.svg);
+    assert.match(hiver.svg, /21\/12\/2026 09h00/);
+  });
+
+  test('les ombres restent dans l’emprise étudiée', () => {
+    const sc = scene(ctx, {});
+    const soleil = soleilDeSite(ctx, { soleil: { date: '2026-12-21', heure: 9 } });   // soleil bas : ombres longues
+    let dehors = 0, total = 0;
+    for (const b of sc.bati) {
+      for (const ring of ombreDeRing(b.ring, b.h > 0 ? b.h : 9, soleil)) {
+        const coupe = clipPolygonToCircle(ring, ctx.curR);
+        for (const [x, y] of coupe) { total++; if (Math.hypot(x, y) > ctx.curR + 1e-6) dehors++; }
+        for (const [x, y] of ring) assert.ok(Number.isFinite(x) && Number.isFinite(y));
+      }
+    }
+    assert.equal(dehors, 0, `${dehors} sommets hors emprise sur ${total}`);
+    /* et sans découpe, une ombre de soleil bas sort bien de l'emprise : la
+       découpe n'est pas un décor */
+    const sortie = sc.bati.some(b => ombreDeRing(b.ring, b.h > 0 ? b.h : 9, soleil)
+      .some(ring => ring.some(([x, y]) => Math.hypot(x, y) > ctx.curR + 1)));
+    assert.equal(sortie, true);
+  });
+});
+
+describe('soleil · axonométrie et exports', () => {
+  test('la maquette reçoit les faces d’ombre, jamais exportées comme volumes', () => {
+    const sc = scene(ctx, {});
+    const soleil = soleilDeSite(ctx, {});
+    const avec = modeleDeScene(sc, ctx, { soleil });
+    assert.ok(avec.stats.ombres > 0);
+    assert.equal(avec.faces.filter(f => f.type === 'ombre').length, avec.stats.ombres);
+    const sans = modeleDeScene(sc, ctx, {});
+    assert.equal(sans.stats.ombres, 0);
+    const objAvec = objMiseAuNet(ctx, avec);
+    const objSans = objMiseAuNet(ctx, sans);
+    assert.equal(objAvec.faces, objSans.faces);                // les ombres ne sont pas des volumes
+    assert.doesNotMatch(objAvec.obj, /OMBRE/i);
+    const ifc = ifcMiseAuNet(ctx, avec);
+    assert.ok(ifc.constructions > 0);
+  });
+
+  test('la lumière de l’axonométrie suit le soleil de la planche', () => {
+    const sc = scene(ctx, {});
+    const matin = { azimut: 100, hauteur: 25 };
+    const soir = { azimut: 260, hauteur: 25 };
+    const a = vueAxon(modeleDeScene(sc, ctx, { soleil: matin }), { soleilVecteur: vecteurSoleil(matin) });
+    const b = vueAxon(modeleDeScene(sc, ctx, { soleil: soir }), { soleilVecteur: vecteurSoleil(soir) });
+    const lumA = a.faces.filter(f => f.type === 'mur').map(f => f.lum);
+    const lumB = b.faces.filter(f => f.type === 'mur').map(f => f.lum);
+    assert.equal(lumA.length, lumB.length);
+    assert.notDeepEqual(lumA, lumB);                           // mêmes murs, autre lumière
+    for (const l of lumA.concat(lumB)) assert.ok(l >= 0 && l <= 1);
+  });
+
+  test('l’axonométrie dessine les ombres et le dit sur la planche', () => {
+    const r = renderAxo(ctx, { paper: 'A3' });
+    assert.ok(r.stats.ombres > 0);
+    assert.match(r.svg, /fill-opacity="0.22" stroke="none"/);
+    assert.match(r.svg, /ombres portées · soleil/);
+    const sans = renderAxo(ctx, { paper: 'A3', ombres: false });
+    assert.doesNotMatch(sans.svg, /stroke="none"/);
+  });
+});
+
+describe('planche · rotation du plan', () => {
+  test('la rotation est normalisée dans [0, 360)', () => {
+    assert.equal(rotationPlan({}), 0);
+    assert.equal(rotationPlan({ rotation: 30 }), 30);
+    assert.equal(rotationPlan({ rotation: -30 }), 330);
+    assert.equal(rotationPlan({ rotation: 400 }), 40);
+    assert.equal(rotationPlan({ rotation: 'n’importe quoi' }), 0);
+  });
+
+  test('l’aller-retour papier → local est exact, rotation comprise', () => {
+    const cas = [
+      { k: 0.2, cx: 210, cy: 148.5, vx: 0, vy: 0, rotation: 0 },
+      { k: 0.2, cx: 210, cy: 148.5, vx: 12, vy: -8, rotation: 30 },
+      { k: 0.5, cx: 100, cy: 90, vx: -40, vy: 25, rotation: -75 }
+    ];
+    for (const c of cas) {
+      const r = (c.rotation || 0) * Math.PI / 180;
+      const attendu = [123.4, -56.7];
+      const dx = attendu[0] - c.vx, dy = attendu[1] - c.vy;
+      const papier = {
+        x: c.cx + (dx * Math.cos(r) + dy * Math.sin(r)) * c.k,
+        y: c.cy - (-dx * Math.sin(r) + dy * Math.cos(r)) * c.k
+      };
+      const [x, y] = pointPapierVersLocal(papier, c);
+      assert.ok(Math.abs(x - attendu[0]) < 1e-9, `x ${x}`);
+      assert.ok(Math.abs(y - attendu[1]) < 1e-9, `y ${y}`);
+    }
+  });
+
+  test('une planche tournée change le dessin et la rose des vents', () => {
+    const droit = renderPlanche(ctx, { scale: 2000, paper: 'A3' });
+    const tourne = renderPlanche(ctx, { scale: 2000, paper: 'A3', rotation: 90 });
+    assert.notEqual(droit.svg, tourne.svg);
+    assert.match(droit.svg, /<g id="man-nord">/);
+    assert.match(tourne.svg, /<g id="man-nord" transform="rotate\(90 /);
+    /* un plan tourné à 90° ne garde pas la même bâti au même endroit */
+    const d1 = droit.svg.match(/id="man-bati"[\s\S]{0,200}/)[0];
+    const d2 = tourne.svg.match(/id="man-bati"[\s\S]{0,200}/)[0];
+    assert.notEqual(d1, d2);
+  });
+
+  test('l’échelle automatique tient compte de la boîte englobante tournée', () => {
+    const rectCtx2 = makeCtx({ shape: 'rect' });
+    const droit = dimensionsEmprise(rectCtx2, { paper: 'A3' });
+    const quart = dimensionsEmprise(rectCtx2, { paper: 'A3', rotation: 90 });
+    assert.ok(Math.abs(quart[0] - droit[1]) < 1e-6, `${quart[0]} vs ${droit[1]}`);
+    assert.ok(Math.abs(quart[1] - droit[0]) < 1e-6);
+    const auto = renderPlanche(rectCtx2, { scale: 'auto', paper: 'A3', rotation: 45 });
+    assert.equal(auto.couvre, true);
+    /* un cercle tourné garde la même emprise — et donc la même échelle */
+    const cercle = makeCtx();
+    assert.deepEqual(dimensionsEmprise(cercle, { paper: 'A3', rotation: 30 }), [1200, 1200]);
+    assert.equal(renderPlanche(cercle, { scale: 'auto', paper: 'A3', rotation: 30 }).scale,
+      renderPlanche(cercle, { scale: 'auto', paper: 'A3' }).scale);
+  });
+
+  test('la rotation survit au fichier projet', () => {
+    const texte = ecrireProjet({
+      site: { lat: 36.2642, lon: 6.6969, radius: 600, shape: 'circle', name: 'El Khroub' },
+      options: { vue: 'plan', rotation: 30, soleil: { date: '2026-12-21', heure: 9, azimut: null, hauteur: null } },
+      parcelle: []
+    });
+    const lu = lireProjet(texte);
+    assert.equal(lu.options.rotation, 30);
+    assert.equal(lu.options.soleil.date, '2026-12-21');
+    assert.equal(lu.options.soleil.heure, 9);
+    assert.equal(lu.options.soleil.azimut, null);
   });
 });

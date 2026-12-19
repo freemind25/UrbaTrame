@@ -148,6 +148,7 @@
         <button class="man-chip on" data-layer="vegetation">végétation</button>
         <button class="man-chip on" data-layer="courbes">courbes</button>
         <button class="man-chip on" data-layer="arbres">arbres</button>
+        <button class="man-chip on" data-layer="ombres">ombres portées</button>
         <button class="man-chip" data-layer="equipements">équipements</button>
       </div>
       <div class="man-chips">
@@ -185,6 +186,22 @@
         <label>Arbres cartographiés
           <span id="man-trees" class="man-state">—</span></label>
       </div>
+      <div class="man-grid2">
+        <label>Rotation du plan (°, sens horaire)
+          <input id="man-rotation" type="number" min="0" max="359" step="5" value="0"></label>
+        <label>Date des ombres
+          <input id="man-soleil-date" type="date" value="2026-06-21"></label>
+      </div>
+      <div class="man-grid3">
+        <label>Heure solaire
+          <input id="man-soleil-heure" type="number" min="0" max="24" step="0.5" value="10"></label>
+        <label>Azimut imposé (°)
+          <input id="man-soleil-az" type="number" min="0" max="359" step="5" placeholder="calculé"></label>
+        <label>Hauteur imposée (°)
+          <input id="man-soleil-h" type="number" min="1" max="89" step="1" placeholder="calculée"></label>
+      </div>
+      <p id="man-soleil-state" class="man-state">Soleil calculé sur la latitude du site, la date et
+        l’heure solaire. Remplir les deux champs imposés pour forcer la direction et la hauteur.</p>
     </section>
 
     <section class="man-panel">
@@ -289,6 +306,6 @@
 <div id="man-toast" class="man-toast" role="status" aria-live="polite"></div>
 
 <script src="/js/atelier/engine.js?v=20261108bot1"></script>
-<script type="module" src="/js/mise-au-net/page.mjs?v=20261126man4"></script>
+<script type="module" src="/js/mise-au-net/page.mjs?v=20261126man5"></script>
 </body>
 </html>

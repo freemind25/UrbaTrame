@@ -21,6 +21,7 @@ import {
 } from '../atelier/geometry.mjs';
 import { courbesDeNiveau, grilleTerrain, equidistance, recadrer, coupe as coupeTopo, pasRond } from '../atelier/exports.mjs';
 import { arbresDepuisRangées } from '../atelier/osm-data.mjs';
+import { soleilDeSite, ombreDeRing, legendeSoleil, vecteurSoleil, SOLEIL_DEFAUT } from './soleil.mjs';
 import { modeleDeScene, vueAxon, largeurVue, hauteurVue, hauteurDeReference, altitudeLocale } from './modele3d.mjs';
 
 /* Série A complète : une planche d'atelier va de la feuille A4 au tirage A0,
@@ -115,10 +116,38 @@ export function demiEmprise(ctx, o = {}) {
   return { hx: R * ratio / norme, hy: R / norme };
 }
 
-/* Étendue dessinée de l'emprise : [largeur, hauteur] en mètres. */
+/* Rotation du plan, en degrés dans le sens horaire (0 = nord en haut), bornée
+   à [0, 360). Un plan d'atelier se fait souvent tourner pour aligner une rue
+   sur le bord de la feuille. */
+export function rotationPlan(o = {}) {
+  const v = Number(o.rotation);
+  if (!Number.isFinite(v)) return 0;
+  return ((v % 360) + 360) % 360;
+}
+
+/* Étendue dessinée de l'emprise : [largeur, hauteur] en mètres, **boîte
+   englobante après rotation** — sans quoi un plan tourné déborderait de la
+   feuille alors que l'échelle « auto » jurerait le contraire. */
 export function dimensionsEmprise(ctx, o = {}) {
   const { hx, hy } = demiEmprise(ctx, o);
-  return [2 * hx, 2 * hy];
+  /* Un cercle tourne sans changer d'emprise ; un carré ou un rectangle, non :
+     ce sont leurs coins qui définissent la boîte englobante. */
+  if (formeEmprise(ctx) === 'circle') return [2 * hx, 2 * hy];
+  const r = rotationPlan(o) * Math.PI / 180;
+  const c = Math.abs(Math.cos(r)), s = Math.abs(Math.sin(r));
+  return [2 * (hx * c + hy * s), 2 * (hx * s + hy * c)];
+}
+
+/* Point papier → coordonnées locales du site, inverse exact du cadrage de la
+   planche (rotation comprise). La page s'en sert pour dessiner la parcelle et
+   tracer l'axe de coupe ; les tests vérifient l'aller-retour. */
+export function pointPapierVersLocal(point, { k, cx, cy, vx = 0, vy = 0, rotation = 0 } = {}) {
+  const r = rotation * Math.PI / 180;
+  const dxs = (Number(point?.x) - cx) / k;                 // mm papier → mètres
+  const dys = (cy - Number(point?.y)) / k;
+  const cos = Math.cos(r), sin = Math.sin(r);
+  /* rotation horaire du contenu ⇒ rotation antihoraire pour revenir au nord */
+  return [vx + dxs * cos - dys * sin, vy + dxs * sin + dys * cos];
 }
 
 /* Plus petite échelle (la plus précise) dont la planche contient toute l'emprise. */
@@ -314,9 +343,15 @@ export function renderPlanche(ctx, o = {}) {
     vy = parcelle.reduce((s, p) => s + p[1], 0) / parcelle.length;
   }
   const cx = MARGIN + dw / 2, cy = MARGIN + dh / 2;
-  const X = mx => cx + (mx - vx) * k;
-  const Y = my => cy - (my - vy) * k;
-  const P = pts => pts.map(([x, y]) => [X(x), Y(y)]);
+  const rotation = rotationPlan(o);
+  const rad = rotation * Math.PI / 180;
+  const cosR = Math.cos(rad), sinR = Math.sin(rad);
+  /* Rotation horaire du contenu autour du point de vue : P() est le seul
+     passage mètres → millimètres du plan, rotation comprise. */
+  const P = pts => pts.map(([x, y]) => {
+    const dx = x - vx, dy = y - vy;
+    return [cx + (dx * cosR + dy * sinR) * k, cy - (-dx * sinR + dy * cosR) * k];
+  });
 
   const out = [];
   out.push(`<svg xmlns="http://www.w3.org/2000/svg" width="${pw}mm" height="${ph}mm" `
@@ -331,8 +366,13 @@ export function renderPlanche(ctx, o = {}) {
   out.push(`<rect x="0" y="0" width="${pw}" height="${ph}" fill="#FFFFFF"/>`);
   out.push('<g clip-path="url(#man-cadre)">');
 
+  /* Soleil : calculé sur la latitude du site, la date et l'heure solaire —
+     sauf forçage manuel, et c'est alors écrit sur la planche. */
+  const soleil = o.ombres === false || o.couches?.ombres === false ? null : soleilDeSite(ctx, o);
+
   /* ── couches, dans l'ordre de lecture d'un plan ── */
   if (style === 'site') {
+    if (soleil) out.push(...coucheOmbres(scene_, P, soleil, o));
     out.push(...coucheVerts(scene_, P));
     out.push(...coucheEaux(scene_, P));
     out.push(...coucheVoirie(scene_, P, k, '#AEA795', '#FBFAF7'));
@@ -363,8 +403,9 @@ export function renderPlanche(ctx, o = {}) {
   /* ── habillage ── */
   out.push(`<rect x="${MARGIN}" y="${MARGIN}" width="${dw}" height="${dh}" fill="none" `
     + 'stroke="#17150F" stroke-width="0.35"/>');
-  out.push(...flecheNord(pw, ph));
+  out.push(...flecheNord(pw, ph, rotation));
   out.push(...echelleGraphique(k, ph, scale));
+  if (soleil) out.push(...noteSoleil(ph, soleil));
   if (o.legende !== false && style === 'site') out.push(...legende(ph, o, scene_, parcelle.length >= 3));
   if (o.cartouche !== false) {
     out.push(...cartouche({ pw, ph, scale, auto, paper: o.paper || 'A3',
@@ -515,13 +556,58 @@ const arrondi = v => Math.round(v).toString().replace(/\B(?=(\d{3})+(?!\d))/g, '
 
 /* ─────────────────────────── habillage ─────────────────────────── */
 
-function flecheNord(pw) {
+/* Rose des vents : elle tourne avec le plan, sinon un plan orienté à 30°
+   annoncerait le nord au mauvais endroit — pire qu'une absence de rose. */
+function flecheNord(pw, ph, rotation = 0) {
   const x = pw - MARGIN - 12, y = MARGIN + 12;
+  const tourne = Number(rotation) ? ` transform="rotate(${n1(rotation)} ${x} ${y})"` : '';
   return [
-    '<g id="man-nord">',
+    `<g id="man-nord"${tourne}>`,
     `<circle cx="${x}" cy="${y}" r="7" fill="#FFFFFF" fill-opacity="0.92" stroke="#17150F" stroke-width="0.25"/>`,
     `<path d="M${x},${y - 5.4} L${x + 2.4},${y + 3.6} L${x},${y + 1.8} L${x - 2.4},${y + 3.6} Z" fill="#17150F"/>`,
     `<text x="${x}" y="${y - 7.6}" font-size="2.6" text-anchor="middle" fill="#17150F">N</text>`,
+    '</g>'
+  ];
+}
+
+/* Ombres portées : **un seul tracé**, remplissage « nonzero ». Les
+   quadrilatères d'ombre se recouvrent (une rue bordée de deux immeubles, une
+   cour intérieure) ; dans un même tracé, le recouvrement fusionne au lieu de
+   s'assombrir, et le SVG reste léger — un élément au lieu de plusieurs
+   milliers. */
+function coucheOmbres(scene_, P, soleil, o = {}) {
+  const bati = scene_.bati || [];
+  if (!bati.length) return [];
+  const forme = scene_.emprise.forme;
+  const { hx, hy } = scene_.emprise;
+  const R = scene_.emprise.R;
+  const reparer = ring => (forme === 'rect' ? clipPolygonToRect(ring, hx, hy)
+    : forme === 'square' ? clipPolygonToSquare(ring, R) : clipPolygonToCircle(ring, R));
+  const hauteurDefaut = hauteurDeReference(bati, o.hauteurBati);
+  let d = '';
+  let anneaux = 0;
+  for (const b of bati) {
+    const h = Number(b.h) > 0 ? Number(b.h) : hauteurDefaut;
+    for (const ring of ombreDeRing(b.ring, h, soleil)) {
+      const coupe = reparer(ring);
+      if (!coupe || coupe.length < 3) continue;
+      const pts = P(coupe);
+      d += `M${pts.map(([x, y]) => `${n1(x)},${n1(y)}`).join('L')}Z`;
+      anneaux++;
+    }
+  }
+  if (!d) return [];
+  return [
+    `<g id="man-ombres" fill="#33322E" fill-opacity="0.22" fill-rule="nonzero"><path d="${d}"/></g>`
+  ];
+}
+
+/* La phrase du soleil, sous l'échelle graphique : elle dit d'où il vient. */
+function noteSoleil(ph, soleil) {
+  const x = MARGIN + 4, y = ph - MARGIN - 1.6;
+  return [
+    '<g id="man-soleil">',
+    `<text x="${x}" y="${y}" font-size="1.9" fill="#5B5750">${esc(legendeSoleil(soleil))}</text>`,
     '</g>'
   ];
 }
@@ -551,6 +637,7 @@ function legende(ph, o, scene_, avecParcelle) {
   if (o.couches?.eau !== false && scene_.eaux.length) items.push(['eau', '#CFE0E8', '#7C9AAA']);
   if (o.couches?.courbes !== false && scene_.courbes.length) items.push(['courbes', '#D8C9A8', '#B08D57']);
   if (o.couches?.arbres !== false && (scene_.arbres || []).length) items.push(['arbres', '#DCEBD6', '#4F7F4F']);
+  if (o.couches?.ombres !== false) items.push(['ombres', '#3A3A38', '#3A3A38']);
   if (avecParcelle) items.push(['parcelle', '#EFD9D1', '#B8573A']);
   if (!items.length) return [];
   const n = items.length, x = MARGIN + 4, y = ph - MARGIN - 12 - n * 4.4;
@@ -633,7 +720,8 @@ function teinte(base, lum) {
 }
 const TEINTES = Object.freeze({
   sol: [42, 24, 84], mur: [40, 12, 72], toit: [34, 14, 58],
-  arbre: [108, 22, 52], tronc: [28, 18, 42]
+  arbre: [108, 22, 52], tronc: [28, 18, 42],
+  ombre: [40, 6, 22]
 });
 
 /**
@@ -645,8 +733,16 @@ export function renderAxo(ctx, o = {}) {
   const [pw, ph] = formatPapier(o.paper, o.orientation);
   const dw = pw - 2 * MARGIN, dh = ph - 2 * MARGIN;
   const sc = scene(ctx, o);
-  const modele = modeleDeScene(sc, ctx, o);
-  const vue = vueAxon(modele, o);
+  const soleil = o.ombres === false || o.couches?.ombres === false ? null : soleilDeSite(ctx, o);
+  const modele = modeleDeScene(sc, ctx, { ...o, soleil });
+  /* L'éclairage garde la direction du soleil, mais jamais sous 30° de
+     hauteur : un soleil rasant (17° en décembre à 9 h) noie la maquette dans
+     une teinte uniformément sombre et l'étude de volumes devient illisible.
+     Les **ombres**, elles, gardent la vraie hauteur du soleil. */
+  const eclairage = soleil
+    ? vecteurSoleil({ azimut: soleil.azimut, hauteur: Math.max(30, soleil.hauteur) })
+    : null;
+  const vue = vueAxon(modele, { ...o, soleilVecteur: eclairage });
   const largeur = largeurVue(vue), hauteur = hauteurVue(vue);
   const auto = o.scale === undefined || o.scale === null || o.scale === 'auto';
   const besoin = Math.max(1000 * largeur / Math.max(1, dw - 10), 1000 * hauteur / Math.max(1, dh - 34));
@@ -671,6 +767,11 @@ export function renderAxo(ctx, o = {}) {
   for (const f of vue.faces) {
     const d = pathDe(f.pts.map(([x, y]) => [X(x), Y(y)]), true);
     if (!d) continue;
+    /* une ombre n'est pas une surface : pas de trait, un aplat translucide */
+    if (f.type === 'ombre') {
+      out.push(`<path d="${d}" fill="#33322E" fill-opacity="0.22" stroke="none"/>`);
+      continue;
+    }
     const base = TEINTES[f.type] || TEINTES.mur;
     /* le sol garde un trait très clair : on lit ainsi le maillage du relief
        sans que le quadrillage mange le bâti */
@@ -687,6 +788,7 @@ export function renderAxo(ctx, o = {}) {
   /* rose des vents orientée : en axonométrie, le nord n'est plus en haut */
   out.push(...roseOriente(pw, o));
   out.push(...echelleGraphique(k, ph, scale));
+  if (soleil) out.push(...noteSoleil(ph, soleil));
 
   /* ce que la maquette ne dit pas */
   const s = modele.stats;
@@ -697,6 +799,7 @@ export function renderAxo(ctx, o = {}) {
     'volumes indicatifs : modèle de terrain 30 m, emprises OpenStreetMap',
     'maquette de travail — ne remplace ni un levé ni un relevé de géomètre'
   ];
+  if (soleil) note.push(legendeSoleil(soleil) + ' · ombres posées sur un sol horizontal');
   out.push(...noteBas(note, ph));
 
   if (o.cartouche !== false) {

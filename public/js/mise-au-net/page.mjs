@@ -14,8 +14,10 @@
 import { normaliser } from '../atelier/osm-data.mjs';
 import {
   renderPlanche, scene, axeParDefaut, STYLES, MARGIN, formatPapier,
-  demiEmprise, dimensionsEmprise, altitudeCentre, formeEmprise
+  demiEmprise, dimensionsEmprise, altitudeCentre, formeEmprise,
+  pointPapierVersLocal, rotationPlan
 } from './planche.mjs';
+import { soleilDeSite, legendeSoleil } from './soleil.mjs';
 import { modeleDeScene } from './modele3d.mjs';
 import { dxfMiseAuNet } from './export-dxf.mjs';
 import {
@@ -55,7 +57,7 @@ const etat = {
   style: 'site',
   couches: {
     bati: true, voirie: true, eau: true, vegetation: true,
-    courbes: true, arbres: true, equipements: false
+    courbes: true, arbres: true, ombres: true, equipements: false
   },
   etiquettes: false,
   parcelle: [],
@@ -459,6 +461,14 @@ function options() {
     arbres: etat.couches.arbres !== false,
     equipements: etat.couches.equipements,
     equidistance: Number($('#man-equi')?.value) || 0,
+    rotation: rotationPlan({ rotation: $('#man-rotation')?.value }),
+    ombres: etat.couches.ombres !== false,
+    soleil: {
+      date: $('#man-soleil-date')?.value || '',
+      heure: Number($('#man-soleil-heure')?.value) || 0,
+      azimut: $('#man-soleil-az')?.value === '' ? null : $('#man-soleil-az')?.value,
+      hauteur: $('#man-soleil-h')?.value === '' ? null : $('#man-soleil-h')?.value
+    },
     etiquettesCourbes: etat.etiquettes,
     parcelle: etat.parcelle,
     axe: etat.montrerAxe ? etat.axe : null,
@@ -488,6 +498,14 @@ function appliquerOptions(o) {
   if (o.papier) $('#man-paper').value = o.papier;
   if (o.orientation) $('#man-ori').value = o.orientation;
   if (o.echelle !== undefined) $('#man-scale').value = String(o.echelle);
+  if (o.equidistance !== undefined) $('#man-equi').value = String(o.equidistance);
+  if (o.rotation !== undefined) $('#man-rotation').value = String(rotationPlan(o));
+  if (o.soleil) {
+    if (o.soleil.date) $('#man-soleil-date').value = o.soleil.date;
+    if (Number.isFinite(Number(o.soleil.heure))) $('#man-soleil-heure').value = Number(o.soleil.heure);
+    $('#man-soleil-az').value = o.soleil.azimut === null || o.soleil.azimut === undefined ? '' : o.soleil.azimut;
+    $('#man-soleil-h').value = o.soleil.hauteur === null || o.soleil.hauteur === undefined ? '' : o.soleil.hauteur;
+  }
   if (o.titre) $('#man-title').value = o.titre;
   if (o.lieu) $('#man-place').value = o.lieu;
   if (o.auteur) $('#man-author').value = o.auteur;
@@ -515,7 +533,21 @@ function afficher() {
   statut(resume(r));
   majStats(r.stats);
   majArbres(r.stats);
+  majSoleil();
   majCursor();
+}
+
+/* Ce que le soleil retenu donne — calculé, ou imposé si l'utilisateur a
+   rempli les deux champs : on ne mélange pas un azimut imposé et une hauteur
+   calculée sans le dire. */
+function majSoleil() {
+  const t = $('#man-soleil-state');
+  if (!t || !etat.ctx) return;
+  const soleil = soleilDeSite(etat.ctx, options());
+  t.textContent = legendeSoleil(soleil)
+    + (soleil.source === 'forcé'
+      ? ' · position imposée : elle ne correspond plus à la date et à l’heure saisies.'
+      : ' · calculée pour ce site (latitude, date, heure solaire).');
 }
 
 /* Ce que la couche « arbres » contient réellement — souvent rien, et le dire
@@ -542,11 +574,18 @@ function resume(r) {
   const [ew, eh] = r.empriseEtudiee || [emprise, emprise];
   const forme = r.forme === 'rect' ? `rectangle ${Math.round(ew)} × ${Math.round(eh)} m`
     : r.forme === 'square' ? `carré ${emprise} m` : `emprise ${emprise} m`;
+  const rotation = rotationPlan({ rotation: $('#man-rotation')?.value });
+  const soleil = etat.ctx && etat.couches.ombres !== false ? soleilDeSite(etat.ctx, options()) : null;
+  const extras = [
+    rotation ? `rotation ${rotation}°` : '',
+    soleil ? `ombres azimut ${soleil.azimut}° / hauteur ${soleil.hauteur}°` : ''
+  ].filter(Boolean).join(' · ');
   return `1 : ${r.scale}${r.auto ? ' (auto)' : ''} · `
     + (r.couvre
       ? `${forme} : toute l’emprise tient dans la planche`
       : `cadrage partiel : ${Math.round(r.emprise[0])} × ${Math.round(r.emprise[1])} m dessinés `
-        + `sur ${forme}`);
+        + `sur ${forme}`)
+    + (extras ? ` · ${extras}` : '');
 }
 
 function majStats(s) {
@@ -647,7 +686,10 @@ function pointLocalDepuisClic(svg, evenement) {
     ? etat.parcelle.reduce((s, q) => s + q[0], 0) / etat.parcelle.length : 0;
   const vy = etat.parcelle.length
     ? etat.parcelle.reduce((s, q) => s + q[1], 0) / etat.parcelle.length : 0;
-  return [vx + (p.x - cx) / k, vy - (p.y - cy) / k];
+  /* la même inverse que le composeur, rotation du plan comprise */
+  return pointPapierVersLocal(p, {
+    k, cx, cy, vx, vy, rotation: rotationPlan({ rotation: $('#man-rotation')?.value })
+  });
 }
 
 let axeEnCours = [];
@@ -794,17 +836,17 @@ function activerExports(actif) {
    le site ne change pas. */
 function maquette() {
   if (!etat.ctx) return null;
+  const o = options();
   const signature = `${etat.ctx.sLat}|${etat.ctx.sLng}|${etat.ctx.curR}|${etat.ctx.shape}|`
-    + `${etat.ctx.D.build?.length}|${$('#man-hdef').value}`;
+    + `${etat.ctx.D.build?.length}|${$('#man-hdef').value}|`
+    + `${JSON.stringify(o.soleil)}|${o.ombres}|${o.arbres}`;
   if (etat.maquette && etat.maquettePour === signature) return etat.maquette;
-  const sc = scene(etat.ctx, {
-    couches: etat.couches,
-    paper: $('#man-paper').value, orientation: $('#man-ori').value,
-    equidistance: Number($('#man-equi')?.value) || 0
-  });
+  const sc = scene(etat.ctx, o);
   etat.maquette = modeleDeScene(sc, etat.ctx, {
     hauteurBati: Number($('#man-hdef').value) || undefined,
-    arbres: etat.couches.arbres !== false
+    arbres: etat.couches.arbres !== false,
+    ombres: o.ombres,
+    soleil: o.ombres ? soleilDeSite(etat.ctx, o) : null
   });
   etat.maquettePour = signature;
   return etat.maquette;
@@ -982,6 +1024,13 @@ $('#man-axe-reset').addEventListener('click', () => {
   majAxe();
   if (etat.vue === 'coupe') afficher();
 });
+for (const id of ['#man-rotation', '#man-soleil-date', '#man-soleil-heure', '#man-soleil-az', '#man-soleil-h']) {
+  $(id).addEventListener('change', () => {
+    etat.maquette = null;
+    majSoleil();
+    if (etat.ctx) afficher();
+  });
+}
 for (const id of ['#man-exag', '#man-hdef', '#man-azimut', '#man-elevation']) {
   $(id).addEventListener('change', () => {
     etat.maquette = null;

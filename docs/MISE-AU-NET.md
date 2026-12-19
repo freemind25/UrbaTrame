@@ -97,6 +97,53 @@ mêmes fonctions que le carré (`clipPolygonToRect`, `clipPolylineToRect`,
 `insideRect` de `geometry.mjs`, sur lesquelles les fonctions « Square »
 délèguent), et le DXF suit la même emprise que la planche.
 
+## Le soleil et les ombres
+
+La couche **ombres portées** ne part pas d'un curseur posé au hasard : la
+position du soleil est **calculée** à partir de la latitude du site, de la
+**date** et de l'**heure solaire**, avec `sunPosition()` d'`archi-rue.mjs` —
+la fonction qui sert déjà à l'analyse architecturale de la rue. Aucun second
+moteur solaire dans le dépôt.
+
+- Par défaut : **21 juin, 10 h solaires**. À El Khroub (36,26° N) cela donne
+  **azimut 108°, hauteur 61°** ; le 21 décembre à 9 h, **azimut 137°,
+  hauteur 17°** — et des ombres quatre fois plus longues.
+- **Forçage** possible (azimut et hauteur saisis) : la planche écrit alors
+  « soleil imposé » et rappelle que la position ne correspond plus à la date
+  et à l'heure.
+- Sur le **plan** : un quadrilatère par arête de bâtiment, de l'arête haute à
+  son ombre au sol, plus l'emprise au sol. Tout est écrit dans **un seul
+  tracé** à remplissage « nonzero » : les ombres qui se recouvrent (une rue
+  bordée de deux immeubles, une cour intérieure) fusionnent au lieu de
+  s'assombrir l'une sur l'autre — et le SVG reste léger, un élément au lieu de
+  plusieurs milliers. Longueur d'ombre : `h / tan(hauteur du soleil)`.
+- Les ombres sont **découpées à l'emprise** étudiée, comme le reste : rien
+  n'est dessiné au-delà de la zone récupérée.
+- En **axonométrie** : les ombres sont posées sur le sol de chaque bâtiment et
+  l'éclairage des façades suit la direction du soleil. Une nuance assumée :
+  l'éclairage garde la direction du soleil mais **jamais sous 30° de hauteur**,
+  sinon un soleil rasant noie toute la maquette dans une teinte uniformément
+  sombre ; les ombres, elles, gardent la vraie hauteur.
+- Les faces d'ombre ne sont **jamais exportées comme volumes** : ni dans l'OBJ,
+  ni dans le STL, ni dans l'IFC.
+
+## La rotation du plan
+
+Un champ **rotation (0–359°, sens horaire)** fait tourner le dessin pour
+aligner une rue sur le bord de la feuille. Trois conséquences, toutes traitées :
+
+- la **rose des vents tourne avec le plan** — sinon un plan orienté à 30°
+  annoncerait le nord au mauvais endroit ;
+- l'échelle « auto » tient compte de la **boîte englobante après rotation** :
+  un carré ou un rectangle tourné occupe plus de papier, un cercle non (il est
+  invariant) ;
+- le **clic sur la planche** (parcelle, axe de coupe) passe par la même
+  transformation inverse, exportée sous le nom `pointPapierVersLocal()` et
+  vérifiée par un test d'aller-retour.
+
+Le **DXF reste au nord** : c'est un fichier de CAO en mètres, pas une image de
+la planche ; la rotation est une décision de mise en page.
+
 ## Les arbres
 
 La couche **arbres** vient d'OpenStreetMap : les sujets tagués
@@ -128,7 +175,7 @@ axonométrie et `g ARBRES` dans l'OBJ.
 
 | Vue | Ce qui est dessiné | Comment c'est calculé |
 |---|---|---|
-| Plan | bâti, voirie, eau, végétation, courbes, parcelle, trait de coupe | composition de `planche.mjs` en mm papier |
+| Plan | bâti, voirie, eau, végétation, arbres, courbes, **ombres portées**, parcelle, trait de coupe | composition de `planche.mjs` en mm papier, rotation comprise |
 | Axonométrie | sol maillé + bâti extrudé + arbres, ombrés selon l'orientation | `modele3d.mjs` : extrusion des emprises, projection en axonométrie (azimut 45°, hauteur 35,264°), tri du peintre, sol trié à part |
 | Coupe | profil du terrain, bâti traversé, cotes de distance et d'altitude, repérage | `coupe()` d'`exports.mjs` (profil échantillonné, test de traversée), mise en page à l'échelle dans `planche.mjs` |
 
@@ -151,7 +198,7 @@ la planche écrit « 140/1036 hauteurs renseignées · les autres prises à 15,5
 
 | Format | Contenu | À ouvrir dans |
 |---|---|---|
-| **DXF R12** | planche en mètres, calques BATI / VOIRIE / EAU / VERT / COURBES / EMPRISE / ARBRES / PARCELLE | AutoCAD, QCAD, ArchiCAD, Illustrator |
+| **DXF R12** | planche en mètres, calques BATI / VOIRIE / EAU / VERT / COURBES / EMPRISE / ARBRES / PARCELLE — **au nord**, sans rotation de mise en page | AutoCAD, QCAD, ArchiCAD, Illustrator |
 | **DXF de coupe** | profil TERRAIN, bâti BATI, axe AXE, altitudes en TEXTE | idem |
 | **SVG** | planche vectorielle en mm | Illustrator, Inkscape, Affinity |
 | **PNG** | 300 dpi sur la largeur de la planche (4 961 × 3 510 px pour un A3) | partout |
@@ -235,6 +282,11 @@ npm test          # suite complète : 1 057 tests
   (6 m par défaut), leur couronne est déduite de la hauteur, et un arbre isolé
   n'est pas un relevé d'inventaire. En Algérie, OpenStreetMap n'en tague
   presque aucun : la couche est vide là où la donnée l'est, et le panneau le dit.
+- Les **ombres** supposent un **sol horizontal** au pied de chaque bâtiment et
+  une hauteur unique par construction : sur un terrain en pente, une ombre
+  portée est un peu trop courte en aval, un peu trop longue en amont. Elles
+  restent une étude d'ensoleillement indicative, pas un calcul d'ombres de
+  masques (arbres et relief ne font pas d'ombre aux bâtiments).
 - L'**axonométrie** est un dessin vectoriel calculé côté navigateur : mille
   bâtiments donnent un SVG d'environ 700 Ko, ce qui reste fluide à l'écran mais
   pèse sur une impression directe ; le PNG est alors plus léger.

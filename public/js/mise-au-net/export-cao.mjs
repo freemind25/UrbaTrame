@@ -29,7 +29,8 @@ export function scenePourExport(modele) {
   return {
     terrainRef: 0,                                   // nos Z sont déjà absolus
     maille: (modele.faces || []).filter(f => f.type === 'sol').map(f => ({ pts: f.pts })),
-    faces: (modele.faces || []).filter(f => f.type !== 'sol' && f.type !== 'arbre' && f.type !== 'tronc')
+    faces: (modele.faces || [])
+      .filter(f => f.type !== 'sol' && f.type !== 'arbre' && f.type !== 'tronc' && f.type !== 'ombre')
       .map(f => ({ type: f.type === 'toit' ? 'toit' : 'mur', pts3: f.pts })),
     arbres: (modele.arbres || []).map(a => ({ x: a.x, y: a.y, z: a.z, h: a.h, r: a.r }))
   };

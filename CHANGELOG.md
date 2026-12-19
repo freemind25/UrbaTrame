@@ -21,9 +21,18 @@ l'éditeur ; seuls les manques qui ont un sens en Algérie ont été repris.
 - **Correctifs d'affichage** : `[hidden]` l'emporte désormais sur les règles de grille (les outils de l'axonométrie restaient visibles en vue plan) ; le calque `EMPRISE` est réellement écrit dans le DXF.
 - Documentation `docs/MISE-AU-NET.md` (formes d'emprise, arbres, quadrants, limites) ; **73 tests hors ligne** dans `test/mise-au-net.test.mjs`, suite complète à **1 084 tests**.
 
+### Ajouté — « Mise au net » : le soleil, les ombres, la rotation du plan
+
+- **Soleil calculé**, pas un curseur : latitude du site + date + heure solaire, via `sunPosition()` d'`archi-rue.mjs` (aucun second moteur solaire). Par défaut 21 juin 10 h : à El Khroub **azimut 108°, hauteur 61°** ; le 21 décembre à 9 h, **137° / 17°** et des ombres quatre fois plus longues. Un forçage manuel reste possible et la planche écrit alors « soleil imposé ».
+- **Ombres portées sur le plan** : un quadrilatère par arête, de l'arête haute à son ombre, plus l'emprise au sol — le tout dans **un seul tracé** à remplissage « nonzero » (les recouvrements fusionnent au lieu de s'assombrir), découpé à l'emprise, longueur `h / tan(hauteur)`. **Ombres sur l'axonométrie** aussi, posées sur le sol de chaque bâtiment, avec un éclairage des façades qui suit la direction du soleil (hauteur d'éclairage plancher à 30° pour rester lisible).
+- Les faces d'ombre ne sortent **jamais** dans l'OBJ, le STL ni l'IFC.
+- **Rotation du plan** (0–359°, sens horaire) : la rose des vents tourne avec le plan, l'échelle « auto » tient compte de la boîte englobante tournée (invariante pour un cercle), et le clic sur la planche (parcelle, axe de coupe) passe par l'inverse exact (`pointPapierVersLocal()`, testé en aller-retour). Le DXF, lui, reste au nord.
+- Fichier projet : `rotation` et `soleil` (date, heure, azimut/hauteur imposés) sont écrits et relus.
+- Nouveau module `public/js/mise-au-net/soleil.mjs` (jour de l'année, position, décalage et longueur d'ombre, vecteur d'éclairage, légende) ; **17 tests** de plus, `test/mise-au-net.test.mjs` passe à **90**, suite complète à **1 101 tests**.
+- Limites écrites : sol supposé horizontal au pied de chaque bâtiment ; arbres et relief ne font pas d'ombre aux bâtiments.
+
 ### Reste à faire, dit franchement
 
-- **Ombres portées** au soleil (azimut et élévation) : non fait. C'est le prochain lot, avec la rotation du plan.
 - **Import d'une maquette** OBJ / GLB / DXF **et recalage** : le chargeur existe dans l'Atelier, la Mise au net ne l'expose pas encore.
 - **PDF vectoriel** à l'échelle : aujourd'hui l'impression du navigateur.
 - **Rhino `.3dm`**, cadastre, orthophoto : hors de portée ou sans donnée disponible (voir `docs/MISE-AU-NET.md`).

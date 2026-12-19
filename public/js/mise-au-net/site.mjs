@@ -261,6 +261,19 @@ export function ecrireProjet({ site, options, parcelle }) {
       echelle: options?.scale ?? 'auto',
       couches: options?.couches || {},
       equidistance: Number(options?.equidistance) || 0,
+      rotation: Number(options?.rotation) || 0,
+      soleil: options?.soleil && typeof options.soleil === 'object'
+        ? {
+          date: String(options.soleil.date || ''),
+          heure: Number(options.soleil.heure) || 0,
+          /* null = « calculé » : on ne le confond pas avec 0°, qui est un
+             cap valable (soleil au nord, rare mais réel). */
+          azimut: options.soleil.azimut === '' || options.soleil.azimut === null
+            || options.soleil.azimut === undefined ? null : Number(options.soleil.azimut),
+          hauteur: options.soleil.hauteur === '' || options.soleil.hauteur === null
+            || options.soleil.hauteur === undefined ? null : Number(options.soleil.hauteur)
+        }
+        : null,
       titre: options?.titre || '', lieu: options?.lieu || '',
       auteur: options?.auteur || '', groupe: options?.groupe || '',
       axe: Array.isArray(options?.axe) ? options.axe : []
