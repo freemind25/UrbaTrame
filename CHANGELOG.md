@@ -5,6 +5,29 @@ versionnage [SemVer](https://semver.org/lang/fr/).
 
 ## [Non publié]
 
+### Ajouté — « Mise au net » : ce que la planche ne savait pas encore faire
+
+Relevé comparatif avec **Mapsta** (https://mapsta.app/), navigation réelle dans
+l'éditeur ; seuls les manques qui ont un sens en Algérie ont été repris.
+
+- **Série A complète** : A4, A3, **A2, A1, A0**, en paysage comme en portrait. Le format ne change que le cadre — le dessin reste à l'échelle, et une planche plus grande dessine plus fin.
+- **Échelles de parcelle** : **1 : 100**, 1 : 125, 1 : 150 et 1 : 200 rejoignent la liste (jusqu'ici 200 minimum).
+- **Emprise rectangulaire** : en plus du cercle et du carré, un rectangle aux proportions du cadre de planche, inscrit dans le rayon récupéré. El Khroub en A3 passe de 1 : 5 000 à **1 : 2 500** sans nouvelle donnée. Nouvelles fonctions `insideRect`, `clipSegmentToRect`, `clipPolylineToRect`, `clipPolygonToRect` dans `geometry.mjs` (les fonctions « Square » y délèguent) ; `entitesTopo` d'`exports.mjs` accepte `shape: 'rect'` avec `hx`/`hy`, donc le DXF suit la même emprise.
+- **Couche arbres** : sujets `natural=tree` et rangées échantillonnées tous les 7 m, plafond 4 000. Dessinés sur le plan (couronne + tronc, rayon borné 0,55–4,5 mm), extrudés en axonométrie, écrits au calque `ARBRES` du DXF (un POINT par sujet) et dans les groupes `ARBRES`/`ARBRE_TRONC` de l'OBJ et du STL. La demande d'extraction inclut désormais `trees` — sans cela la couche était vide par construction. Sur El Khroub la réponse reste **0 arbre** : OpenStreetMap n'en tague presque aucun en Algérie, et le panneau l'écrit ; contrôle sur un extrait réel du Jardin du Luxembourg : 840 arbres tagués → 1 535 sujets, 1 583 couronnes, 7 675 faces.
+- **Équidistance des courbes imposée** : 1, 2, 5 ou 10 m, ou automatique — la valeur retenue est affichée.
+- **Quadrants isométriques** NE / SE / SO / NO d'un clic, et **orbite à la souris** dans l'axonométrie (azimut à l'horizontale, hauteur de vue à la verticale) : le dessin pivote pendant le geste, la planche est recomposée au relâchement.
+- **Panneau « Le site »** : latitude/longitude du centre et **altitude au centre** (interpolée dans la grille de terrain), nombre d'arbres.
+- **Réimport d'un extrait brut** : la réponse de `POST /api/atelier/extract` (`{ lat, lon, radius, elements, terrain }`) est maintenant reconnue par l'import, en plus de l'écriture `{ site: … }`. Avant ce correctif, l'extrait qu'on venait de récupérer n'était pas réimportable.
+- **Correctifs d'affichage** : `[hidden]` l'emporte désormais sur les règles de grille (les outils de l'axonométrie restaient visibles en vue plan) ; le calque `EMPRISE` est réellement écrit dans le DXF.
+- Documentation `docs/MISE-AU-NET.md` (formes d'emprise, arbres, quadrants, limites) ; **73 tests hors ligne** dans `test/mise-au-net.test.mjs`, suite complète à **1 084 tests**.
+
+### Reste à faire, dit franchement
+
+- **Ombres portées** au soleil (azimut et élévation) : non fait. C'est le prochain lot, avec la rotation du plan.
+- **Import d'une maquette** OBJ / GLB / DXF **et recalage** : le chargeur existe dans l'Atelier, la Mise au net ne l'expose pas encore.
+- **PDF vectoriel** à l'échelle : aujourd'hui l'impression du navigateur.
+- **Rhino `.3dm`**, cadastre, orthophoto : hors de portée ou sans donnée disponible (voir `docs/MISE-AU-NET.md`).
+
 ### Ajouté — « Mise au net » : la planche à l'échelle
 
 - Nouvelle page `/mise-au-net.html`, reliée depuis la navigation de toutes les pages sous le nom **Mise au net** (et depuis Altiplan, dont elle prolonge le relevé). Elle ne refait ni la coupe ni la maquette 3D, qui restent dans l’Atelier topographique.

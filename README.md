@@ -37,7 +37,9 @@ Le rapport de site propose aussi un **générateur de volumes 3D conceptuels** :
 
 ### Composer la planche · Mise au net
 
-La **Mise au net** transforme le relevé en **dessin à l’échelle** : une planche A4 ou A3 composée en millimètres de papier (1 unité SVG = 1 mm), dans trois écritures graphiques — **plan de site**, **figure-fond** et **Nolli** — et trois vues calculées sur les mêmes données : **plan**, **axonométrie 3D** et **coupe A–B** (axe tracé sur le plan en deux clics, exagération verticale annoncée).
+La **Mise au net** transforme le relevé en **dessin à l’échelle** : une planche de la **série A complète (A4 à A0)**, paysage ou portrait, composée en millimètres de papier (1 unité SVG = 1 mm), sur une emprise **circulaire, carrée ou rectangulaire** (le rectangle épouse le cadre et gagne un cran d’échelle : 1 : 2 500 au lieu de 1 : 5 000 à El Khroub), dans trois écritures graphiques — **plan de site**, **figure-fond** et **Nolli** — et trois vues calculées sur les mêmes données : **plan**, **axonométrie 3D** et **coupe A–B** (axe tracé sur le plan en deux clics, exagération verticale annoncée).
+
+La couche **arbres** (sujets OSM et rangées échantillonnées tous les 7 m) est dessinée sur le plan, extrudée en axonométrie et reprise dans le DXF, l’OBJ et le STL ; la planche accepte aussi une **équidistance de courbes imposée** (1, 2, 5, 10 m), **quatre quadrants isométriques** (NE/SE/SO/NO) et une **orbite à la souris** dans l’axonométrie.
 
 Le lieu se choisit sans dépendre d’un service : **recherche parmi 8 334 localités** d’Algérie (GeoNames, wilaya et population, accents ignorés), **clic sur la carte du pays** (geoBoundaries), coordonnées saisies ou géolocalisation du navigateur. Un **GeoJSON** de parcelle, un **projet Mise au net** ou un **extrait Altiplan** s’importent et se replacent sur la planche ; l’anneau fermé est rouvert pour que la surface soit juste.
 

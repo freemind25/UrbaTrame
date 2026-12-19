@@ -63,9 +63,15 @@ réclament la CAO, la 3D, le BIM et le SIG.
 La planche est composée **en millimètres de papier** : 1 unité SVG = 1 mm, donc
 le dessin est déjà à l'échelle demandée et le fichier imprimé est juste.
 
-- **« auto »** retient la plus précise des échelles courantes (200, 250, 500,
-  750, 1 000, 1 250, 1 500, 2 000, 2 500, 3 000, 4 000, 5 000, 10 000) qui
-  contient toute l'emprise. Pour 1 200 m sur un A3 paysage : **1 : 5 000**.
+- **Formats** : toute la série A, **A4 · A3 · A2 · A1 · A0**, en paysage ou en
+  portrait. Le format ne change que le cadre : un A0 ne redessine pas plus, il
+  dessine plus fin (même emprise, échelle plus précise).
+- **« auto »** retient la plus précise des échelles courantes (100, 125, 150,
+  200, 250, 500, 750, 1 000, 1 250, 1 500, 2 000, 2 500, 3 000, 4 000, 5 000,
+  10 000) qui contient toute l'emprise. Pour 1 200 m sur un A3 paysage :
+  **1 : 5 000** ; la même emprise en **emprise rectangulaire** passe à
+  **1 : 2 500**, parce que le cadre épouse alors le papier au lieu d'y laisser
+  des coins vides.
 - Une échelle imposée peut ne couvrir qu'une partie du site : la page l'écrit
   alors noir sur blanc (« cadrage partiel : 198 × 137 m dessinés sur une
   emprise de 1 200 m ») et le cartouche porte l'échelle réellement utilisée.
@@ -75,13 +81,67 @@ le dessin est déjà à l'échelle demandée et le fichier imprimé est juste.
   Elle est réglable (×1 à ×5) et automatiquement réduite si elle ne tient pas
   dans la feuille.
 
+## L'emprise : cercle, carré, rectangle
+
+Trois formes, réglables à l'étape 1 :
+
+| Forme | Ce qu'elle montre | Quand la choisir |
+|---|---|---|
+| **circulaire** | le disque de rayon R autour du site | plan de situation, lecture isotrope |
+| **carrée** | le carré inscrit | comparer deux quartiers sur la même surface |
+| **rectangulaire** | le plus grand cadre aux proportions de la planche, **inscrit dans le disque de rayon R** | planche d'atelier : le papier est entièrement utilisé, l'échelle gagne un cran (1 : 2 500 au lieu de 1 : 5 000 pour El Khroub en A3) |
+
+Le rectangle ne dépasse jamais les données récupérées : sa demi-diagonale vaut
+R, donc ses angles touchent le cercle sans en sortir. Il est découpé dans les
+mêmes fonctions que le carré (`clipPolygonToRect`, `clipPolylineToRect`,
+`insideRect` de `geometry.mjs`, sur lesquelles les fonctions « Square »
+délèguent), et le DXF suit la même emprise que la planche.
+
+## Les arbres
+
+La couche **arbres** vient d'OpenStreetMap : les sujets tagués
+(`natural=tree`, avec leur hauteur quand elle est renseignée) et, le long des
+rangées (`natural=tree_row`), un sujet tous les 7 m — la règle d'Altiplan, pour
+que la planche, la maquette et les exports comptent **les mêmes sujets**.
+Plafond : 4 000 sujets dessinés.
+
+Les arbres apparaissent :
+
+- sur le **plan** (couronne à l'échelle de la hauteur, tronc au centre, rayon
+  borné entre 0,55 et 4,5 mm pour rester lisible du 1 : 5 000 au 1 : 100),
+  dans la légende ;
+- dans l'**axonométrie** (tronc et couronne coniques posés sur le terrain) ;
+- dans le **DXF** (calque `ARBRES`, un POINT par sujet — et non une polyligne
+  par rangée, sinon le nombre de sujets différerait du dessin) ;
+- dans l'**OBJ** et le **STL** (groupes `ARBRES` et `ARBRE_TRONC`).
+
+**Ce que la donnée dit, et ne dit pas** : OpenStreetMap en Algérie ne contient
+presque aucun arbre tagué. Sur le site d'exemple d'El Khroub, la réponse est
+**0 arbre** — la couche existe, la donnée manque, et le panneau l'écrit
+(« aucun arbre tagué ici »). Ce n'est pas un défaut de code : c'est le même
+constat que pour le cadastre. Preuve de bon fonctionnement : un extrait réel
+du Jardin du Luxembourg (Paris, 840 arbres tagués) donne 1 535 sujets avec les
+rangées, 1 583 couronnes sur la planche, 7 675 faces de couronne en
+axonométrie et `g ARBRES` dans l'OBJ.
+
 ## Les vues
 
 | Vue | Ce qui est dessiné | Comment c'est calculé |
 |---|---|---|
 | Plan | bâti, voirie, eau, végétation, courbes, parcelle, trait de coupe | composition de `planche.mjs` en mm papier |
-| Axonométrie | sol maillé + bâti extrudé, ombré selon l'orientation | `modele3d.mjs` : extrusion des emprises, projection en axonométrie (azimut 45°, hauteur 35,264°), tri du peintre, sol trié à part |
+| Axonométrie | sol maillé + bâti extrudé + arbres, ombrés selon l'orientation | `modele3d.mjs` : extrusion des emprises, projection en axonométrie (azimut 45°, hauteur 35,264°), tri du peintre, sol trié à part |
 | Coupe | profil du terrain, bâti traversé, cotes de distance et d'altitude, repérage | `coupe()` d'`exports.mjs` (profil échantillonné, test de traversée), mise en page à l'échelle dans `planche.mjs` |
+
+**Quatre quadrants isométriques** (NE 45°, SE 315°, SO 225°, NO 135°) donnent
+le point de vue d'un clic ; l'azimut et la hauteur restent saisissables au
+clavier, et **glisser dans le dessin** fait tourner la maquette (l'horizontale
+change l'azimut, la verticale la hauteur de vue). Pendant le geste, le dessin
+pivote à l'écran sans recomposer la planche — mille volumes extrudés coûtent
+environ 1,5 s — puis la planche est recalculée au relâchement.
+
+**Équidistance des courbes** : automatique (environ dix courbes sur
+l'amplitude, arrondie à 1, 2, 5 ou 10 m) ou imposée à 1, 2, 5 ou 10 m ; la
+valeur retenue est écrite dans les statistiques et sur le cartouche.
 
 Les hauteurs manquantes prennent **la médiane des hauteurs connues du site**
 (bornée à 3–30 m, 9 m s'il n'y en a aucune) et sont comptées comme estimées :
@@ -91,11 +151,11 @@ la planche écrit « 140/1036 hauteurs renseignées · les autres prises à 15,5
 
 | Format | Contenu | À ouvrir dans |
 |---|---|---|
-| **DXF R12** | planche en mètres, calques BATI / VOIRIE / EAU / VERT / COURBES / PARCELLE | AutoCAD, QCAD, ArchiCAD, Illustrator |
+| **DXF R12** | planche en mètres, calques BATI / VOIRIE / EAU / VERT / COURBES / EMPRISE / ARBRES / PARCELLE | AutoCAD, QCAD, ArchiCAD, Illustrator |
 | **DXF de coupe** | profil TERRAIN, bâti BATI, axe AXE, altitudes en TEXTE | idem |
 | **SVG** | planche vectorielle en mm | Illustrator, Inkscape, Affinity |
 | **PNG** | 300 dpi sur la largeur de la planche (4 961 × 3 510 px pour un A3) | partout |
-| **OBJ** | maillage texte, groupes BATI / TOIT / TERRAIN, altitudes absolues en mètres | **Rhino**, Blender, SketchUp, Cinema 4D, ArchiCAD |
+| **OBJ** | maillage texte, groupes BATI / TOIT / TERRAIN / ARBRES / ARBRE_TRONC, altitudes absolues en mètres | **Rhino**, Blender, SketchUp, Cinema 4D, ArchiCAD |
 | **STL** | facettes triangulaires, normales calculées | impression 3D, contrôle de volume |
 | **IFC 4** | `IFCPROJECT` / `IFCSITE` géoréférencé / `IFCBUILDING` / `IFCBUILDINGSTOREY`, une `IFCBUILDINGELEMENTPROXY` extrudée par bâtiment, unités SI | Revit, ArchiCAD, Allplan, BIMvision, IfcOpenShell |
 | **GeoJSON** | bâti (hauteur, altitude, surface), parcelle, emprise, en WGS84 | QGIS, ArcGIS, cadastre |
@@ -171,6 +231,10 @@ npm test          # suite complète : 1 057 tests
   calculée sur l'amplitude et affichée.
 - L'**IFC** exporte des volumes simples (`IFCBUILDINGELEMENTPROXY` extrudées) :
   c'est un échange de volumes, pas un modèle BIM avec murs, dalles et pièces.
+- Les **arbres** sont des points OSM : leur hauteur est rarement renseignée
+  (6 m par défaut), leur couronne est déduite de la hauteur, et un arbre isolé
+  n'est pas un relevé d'inventaire. En Algérie, OpenStreetMap n'en tague
+  presque aucun : la couche est vide là où la donnée l'est, et le panneau le dit.
 - L'**axonométrie** est un dessin vectoriel calculé côté navigateur : mille
   bâtiments donnent un SVG d'environ 700 Ko, ce qui reste fluide à l'écran mais
   pèse sur une impression directe ; le PNG est alors plus léger.
