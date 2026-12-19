@@ -199,9 +199,12 @@ function appliquerContexte(ctx, message) {
   afficher();
 }
 
-async function chargerExemple() {
+/* L'exemple est le seul jeu de données qui ne demande ni réseau ni connexion :
+   c'est lui qui remplit la planche à l'ouverture, pour que la page ne s'ouvre
+   jamais sur une boîte vide. */
+async function chargerExemple({ auto = false } = {}) {
   try {
-    etatSite('Chargement de l’exemple local…');
+    if (!auto) etatSite('Chargement de l’exemple local…');
     const r = await fetch(SAMPLE_URL, { cache: 'force-cache' });
     if (!r.ok) throw new Error(`HTTP ${r.status}`);
     const demo = await r.json();
@@ -218,9 +221,12 @@ async function chargerExemple() {
     });
     etat.rCharge = Number(demo.site.R) || 600;
     const n = ctx.D.raw?.length || 0;
-    appliquerContexte(ctx, `Exemple local · ${n.toLocaleString('fr-FR')} objets OpenStreetMap · aucun réseau sollicité`);
+    appliquerContexte(ctx, auto
+      ? `Planche de démonstration · exemple local El Khroub · ${n.toLocaleString('fr-FR')} objets `
+        + 'OpenStreetMap, aucun réseau sollicité — « Récupérer ce site » demande les données du point choisi'
+      : `Exemple local · ${n.toLocaleString('fr-FR')} objets OpenStreetMap · aucun réseau sollicité`);
     majAxe();
-    toast('Exemple chargé');
+    if (!auto) toast('Exemple chargé');
   } catch (error) {
     etatSite(`Exemple indisponible : ${error.message}`);
     toast('Exemple indisponible');
@@ -263,10 +269,18 @@ async function chargerSite() {
       + (donnees.warnings?.includes('RELIEF_UNAVAILABLE') ? ' · relief indisponible (courbes absentes)' : ''));
     majAxe();
   } catch (error) {
-    /* Pas de demi-solution : la zone d'étude demandée existe quand même. Le
-       fond sera vide, mais le cadre, l'échelle, le cartouche, la parcelle, la
-       maquette importée et les exports fonctionnent — et le message le dit. */
-    empriseSeule({ motif: `récupération impossible (${error.message})` });
+    /* Une planche vide n'apprend rien. Si une planche est déjà à l'écran, on la
+       garde telle quelle et on dit pourquoi ; le cadre vide ne sert que de
+       dernier recours, quand il n'y a vraiment rien à montrer. */
+    const motif = `récupération impossible (${error.message})`;
+    const deja = etat.ctx?.D?.raw?.length || 0;
+    if (deja) {
+      etatSite(`Planche conservée · ${motif} · la planche affichée reste « ${etat.ctx.siteName} » `
+        + "(exemple local, aucun réseau) — ce ne sont pas les données du point demandé");
+      toast('Récupération impossible : la planche reste affichée');
+    } else {
+      empriseSeule({ motif });
+    }
   } finally {
     etat.charger = false;
   }
@@ -1779,7 +1793,7 @@ function imprimer() {
 
 /* ─────────────────────────── câblage ─────────────────────────── */
 
-$('#man-sample').addEventListener('click', chargerExemple);
+$('#man-sample').addEventListener('click', () => chargerExemple());
 $('#man-load').addEventListener('click', chargerSite);
 $('#man-geoloc').addEventListener('click', geolocaliser);
 $('#man-render').addEventListener('click', afficher);
@@ -1808,6 +1822,10 @@ $('#man-map-pays')?.addEventListener('click', () => {
 for (const id of ['#man-lat', '#man-lon']) {
   $(id)?.addEventListener('change', () => { etat.periodeCommune = null; majCadrage(); });
 }
+
+/* Ouverture : la planche est déjà composée (exemple local, hors réseau). Une
+   page qui s'ouvre sur « Chargez un site » ne montre pas ce qu'elle sait faire. */
+chargerExemple({ auto: true });
 
 $('#man-search').addEventListener('input', surRecherche);
 $('#man-search').addEventListener('focus', chargerLieux);
