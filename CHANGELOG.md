@@ -5,6 +5,19 @@ versionnage [SemVer](https://semver.org/lang/fr/).
 
 ## [Non publié]
 
+### Ajouté — « Mise au net » : formats A2, A1 et A0 (voir et imprimer), lot ZIP, géodonnées
+
+Trois manques de la planche, corrigés et mesurés.
+
+- **Imprimer au format, pas en A3.** La feuille de style portait `@page{size:A3 landscape}` en dur : imprimer un A1 ou un A0 sortait sur du A3 et l'échelle du cartouche devenait fausse sur le papier. `impression.mjs` réécrit maintenant la règle `@page` **au format choisi** avant `window.print()`, pose la feuille en millimètres réels et annule la marge par défaut du navigateur — sans quoi la planche débordait d'une page. Mesuré au navigateur (`page.pdf(prefer_css_page_size)`) : **A4 → 1 page 297 × 209,9 mm · A1 → 1 page 841 × 594,1 mm · A0 → 1 page 1 188,9 × 841 mm**.
+- **Voir les grands formats.** La planche s'affichait toujours à la largeur du panneau : un A0 réduit à 19 % rendait le cartouche illisible. Barre de **zoom** (`−`, `Ajuster`, `+`) avec la mention « affiché à N % de la taille réelle » et défilement du panneau ; le zoom ne change ni le SVG ni les exports, donc l'échelle du fichier reste 1 : N. Mesuré : A1 → 30 % ajusté, 220 % au maximum utile ; **A0 → 100 % en sept clics**, plan lisible au trait.
+- **Lot complet (ZIP)** : un seul fichier qui contient les **trois vues** en SVG (plan, axonométrie, coupe), le **PDF vectoriel**, les **deux DXF**, les **géodonnées découpées** et un `LISEZ-MOI.txt` (format, échelles par vue, sources, réserves : parcelle sans valeur juridique, hauteurs en partie estimées, attribution ODbL). Réutilise l'écrivain ZIP existant (sans compression) ; archive lue par `unzip`, Finder, PowerShell et Python `zipfile`.
+- **SVG nommé pour Illustrator** : le SVG unitaire était déjà propre (attributs de présentation, aucune feuille de style, aucun filtre, pas de police incorporée) — c'est maintenant écrit et vérifié, et le bouton le dit.
+- **Géodonnées « cadastre et maps »** : deux exports séparés — `GeoJSON cadastre` (la seule parcelle saisie, avec `valide_juridiquement: false`) et `GeoJSON fond de plan` (voirie avec largeur appliquée, classe et nom, eau, végétation, arbres, courbes de niveau), ce qui est **dessiné**, ni plus ni moins, en WGS84. Le fichier « complet » reste disponible à côté.
+- **Défaut trouvé en vérifiant, et corrigé** : les géodonnées du lot portaient leur contenu sous `texte` au lieu de `data` et **disparaissaient du ZIP sans un mot**, tout en restant annoncées dans le LISEZ-MOI. `construireLot` refuse désormais une entrée sans données (`LOT_ENTREE_INVALIDE`) au lieu de la filtrer en silence ; deux tests couvrent ce cas.
+- **13 tests de plus** (`test/mise-au-net-lot.test.mjs`) : les cinq formats dans les deux sens, annulation de la marge d'impression, absence de `@page` en dur, nommage des fichiers, contenu et signature du ZIP, refus des entrées invalides et des lots trop lourds, texte du LISEZ-MOI, découpage des géodonnées, attributs et bornes WGS84 du fond. Suite complète à **1 179 tests**.
+- Vérifié au navigateur : lot de **11 fichiers / 3,6 Mo** relu avec Python `zipfile` (intégrité OK), PDF A1 de l'axonométrie (841 × 594 mm, 13 223 tracés), 0 erreur JS.
+
 ### Sécurité — politique de sécurité du contenu (CSP) posée et mesurée
 
 Traite le constat **UT-SEC-04** de l'audit du 18/10/2026 (« en-têtes de sécurité de navigateur incomplets »), en bloquant dès le premier déploiement : la politique a été mesurée avant d'être posée (inventaire statique, puis console de chaque page), pas seulement proposée.

@@ -83,6 +83,8 @@ L’analyse reste locale par défaut. L’aide IA est facultative et nécessite 
 | Coupe de terrain | DXF, SVG, PNG |
 | Maquette 3D du terrain et des éléments cartographiés | OBJ, STL, aperçu PNG |
 | Volumes 3D conceptuels | SVG, OBJ, STL |
+| Mise au net — planche | **A4 à A0**, paysage ou portrait ; PDF vectoriel au format exact, **impression au format choisi**, SVG pour Illustrator, PNG 300 dpi, **lot complet en ZIP** (trois vues, PDF, DXF, géodonnées, LISEZ-MOI) |
+| Mise au net — géodonnées | GeoJSON complet, **cadastre** (parcelle seule), **fond de plan** (voirie, eau, végétation, arbres, courbes) |
 
 Les exports topographiques peuvent être exprimés en mètres locaux ou géoréférencés en UTM WGS 84. Les analyses et les livrables peuvent être consultés dans les logiciels compatibles avec ces formats, notamment les outils de DAO/CAO.
 

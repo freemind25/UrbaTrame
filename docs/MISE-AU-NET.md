@@ -352,6 +352,39 @@ Mesures relevées sur l'exemple d'El Khroub : plan A2 paysage → 594 × 420 mm,
 1 331 tracés, 16 textes, 707 Ko ; axonométrie A2 → 13 223 tracés, 1,6 Mo ;
 coupe A3 → 42 tracés, 37 textes, 14 Ko.
 
+## Les formats : composer, voir, imprimer
+
+La série A est complète — **A4, A3, A2, A1, A0**, paysage ou portrait — et le
+format n'est pas qu'une taille de fichier : il décide de l'échelle que la
+planche peut tenir (`1 : 10 000` en A4, `1 : 1 500` en A0 sur l'exemple d'El
+Khroub), du nombre de tracés, et de ce qui reste lisible.
+
+**Ce qui a été corrigé ici.** Trois manques mesurés, pas supposés :
+
+| Défaut constaté | Correction |
+|---|---|
+| la feuille de style portait `@page{size:A3 landscape}` **en dur** : imprimer un A1 ou un A0 sortait sur du A3, et l'échelle du cartouche devenait fausse sur le papier | `impression.mjs` réécrit la règle `@page` **au format choisi** juste avant `window.print()`, pose la feuille en millimètres réels, et annule la marge par défaut du navigateur (sans quoi la planche débordait d'une page : **deux pages** au lieu d'une) |
+| la planche s'affichait toujours à la largeur du panneau : un A0 réduit à 19 % de sa taille réelle rendait le cartouche illisible (2,5 mm ≈ 2 px) | barre de **zoom** (`−`, `Ajuster`, `+`), avec la mention « affiché à N % de la taille réelle » et défilement du panneau. Le zoom ne touche ni au SVG ni aux exports : l'échelle du fichier reste 1 : N |
+| la vue axonométrique en grand format n'avait aucun moyen d'être inspectée sans exporter | idem : le zoom s'applique aux trois vues |
+
+Mesures faites au navigateur (Chromium, `page.pdf(prefer_css_page_size)` — donc
+la règle `@page` réellement appliquée, pas une intention) :
+
+| Format | Règle écrite | PDF d'impression obtenu |
+|---|---|---|
+| A4 paysage | `@page{size:297mm 210mm;margin:0}` | **1 page, 297,0 × 209,9 mm** |
+| A1 paysage | `@page{size:841mm 594mm;margin:0}` | **1 page, 841,0 × 594,1 mm** |
+| A0 paysage | `@page{size:1189mm 841mm;margin:0}` | **1 page, 1 188,9 × 841,0 mm** |
+
+Et pour la visualisation : A1 → « affiché à 30 % » ajusté, 220 % après six
+clics ; A0 → 19 % ajusté, **100 % à sept clics** — le plan y est lu au trait
+près (capture `preuves-man4/32-visu-A0-centre.png`).
+
+Le PDF vectoriel (`PDF vectoriel (1 : N)`) reste distinct de l'impression : le
+premier est écrit par le programme au format exact, la seconde passe par le
+pilote du navigateur — et c'est désormais **au bon format**, mais toujours avec
+les polices du système.
+
 ## Les exports
 
 | Format | Contenu | À ouvrir dans |
@@ -359,12 +392,15 @@ coupe A3 → 42 tracés, 37 textes, 14 Ko.
 | **DXF R12** | planche en mètres, calques BATI / VOIRIE / EAU / VERT / COURBES / EMPRISE / ARBRES / PARCELLE / **MAQUETTE** — **au nord**, sans rotation de mise en page | AutoCAD, QCAD, ArchiCAD, Illustrator |
 | **DXF de coupe** | profil TERRAIN, bâti BATI, axe AXE, altitudes en TEXTE | idem |
 | **PDF vectoriel** | planche entière, **une page au format exact** (A4 → A0), tracés et textes vectoriels, échelle 1 : N réelle | Acrobat, Illustrator, Inkscape, viewers | 
-| **SVG** | planche vectorielle en mm | Illustrator, Inkscape, Affinity |
+| **SVG** (unitaire) | planche vectorielle en mm, **attributs de présentation sans feuille de style ni filtre**, police Helvetica/Arial | Illustrator, Inkscape, Affinity |
+| **Lot complet (ZIP)** | les **trois vues** en SVG + le PDF vectoriel + les deux DXF + les géodonnées découpées + un `LISEZ-MOI.txt` — archive sans compression, lisible par `unzip`, Finder, PowerShell, Python | archivage, transmission, impression |
 | **PNG** | 300 dpi sur la largeur de la planche (4 961 × 3 510 px pour un A3) | partout |
 | **OBJ** | maillage texte, groupes BATI / TOIT / TERRAIN / ARBRES / ARBRE_TRONC / **IMPORTE**, altitudes absolues en mètres | **Rhino**, Blender, SketchUp, Cinema 4D, ArchiCAD |
 | **STL** | facettes triangulaires, normales calculées | impression 3D, contrôle de volume |
 | **IFC 4** | `IFCPROJECT` / `IFCSITE` géoréférencé / `IFCBUILDING` / `IFCBUILDINGSTOREY`, une `IFCBUILDINGELEMENTPROXY` extrudée par bâtiment — plus, si une maquette est importée, une `IFCBUILDINGELEMENTPROXY` tessellée (`IFCTRIANGULATEDFACESET`), unités SI | Revit, ArchiCAD, Allplan, BIMvision, IfcOpenShell |
-| **GeoJSON** | bâti (hauteur, altitude, surface), parcelle, emprise, maquette importée, en WGS84 | QGIS, ArcGIS, cadastre |
+| **GeoJSON complet** | bâti (hauteur, altitude, surface), parcelle, emprise, maquette importée, en WGS84 | QGIS, ArcGIS |
+| **GeoJSON cadastre** | la seule parcelle saisie, avec `valide_juridiquement: false` | versement, avec la réserve qui va avec |
+| **GeoJSON fond de plan** | voirie (largeur appliquée, classe, nom), eau, végétation, arbres, courbes de niveau — ce qui est **dessiné**, ni plus ni moins | QGIS, fond de plan |
 | **Projet `.json`** | site, réglages, axe, parcelle, **réglages de la maquette importée** (décision d'échelle, pas le maillage) | la Mise au net elle-même (import) |
 
 **Rhino** : il n'existe pas de format `.3dm` documenté en écriture ; Rhino
@@ -390,7 +426,14 @@ importe nativement l'OBJ (et le STL, et l'IFC), ce qui couvre maquette, rendu et
 - le GeoJSON se relit comme JSON et toutes ses coordonnées sont dans les bornes
   WGS84 ; la surface de la parcelle d'essai vaut 49 200 m², valeur calculée à
   la main ;
-- le DXF garde `$INSUNITS = 6` (mètres) et ses calques.
+- le DXF garde `$INSUNITS = 6` (mètres) et ses calques ;
+- le **lot ZIP** de l'exemple (A2, avec une parcelle importée) se relit avec
+  Python `zipfile` : **11 entrées, intégrité vérifiée**, 3 SVG (`plan`,
+  `axonometrie`, `coupe`), 1 PDF (594 × 420 mm, 1 343 tracés), 2 DXF, 4 GeoJSON
+  (`cadastre` 1 objet, `bati` 1 036, `emprise` 1, `fond` 147) et un
+  `LISEZ-MOI.txt` ; 3,6 Mo, archive **sans compression** ;
+- les géodonnées du fond se relisent comme JSON, toutes coordonnées dans les
+  bornes WGS84, et chaque objet porte sa source (`ODbL` ou `Terrarium`).
 
 ## Ce qui est réutilisé, et ce qui est nouveau
 
@@ -425,14 +468,18 @@ noyau.
 - `public/js/mise-au-net/site.mjs` — localités, carte, lecture des fichiers ;
 - `public/js/mise-au-net/perimetre.mjs` — la zone d'étude : bornes, résumé chiffré, échelle, rayon dessinable ;
 - `public/js/mise-au-net/maquette-importee.mjs` — lecture OBJ / GLB / glTF texte / DXF, recalage, calage dans la parcelle, empreinte d'une maquette importée ;
+- `public/js/mise-au-net/impression.mjs` — règle `@page` calculée au format choisi (A4 → A0) et feuille posée en millimètres réels au moment d'imprimer ;
+- `public/js/mise-au-net/lot.mjs` — le lot d'export : ZIP (trois vues, PDF, DXF, géodonnées) et `LISEZ-MOI.txt` ; refuse une entrée sans données au lieu de la faire disparaître ;
+- `public/js/mise-au-net/geodata.mjs` — géodonnées découpées par nature : cadastre (parcelle), bâti, emprise, maquette, et fond de plan (voirie, eau, végétation, arbres, courbes) ;
 - `public/js/mise-au-net/pdf.mjs` — traduction de la planche SVG en PDF vectoriel à l'échelle ;
 - `public/js/mise-au-net/page.mjs` — câblage de l'interface ;
 - `public/data/communes-dz.json` (374 Ko), `public/data/carte-algerie.json` (15 Ko) — ressources locales ;
 - `test/mise-au-net.test.mjs` — 149 tests hors ligne (planche, vues, maquette, exports, import, maquette importée, PDF).
+- `test/mise-au-net-lot.test.mjs` — 13 tests (formats d'impression, lot ZIP, géodonnées découpées).
 
 ```bash
 node --test test/mise-au-net.test.mjs
-npm test          # suite complète : 1 160 tests
+npm test          # suite complète : 1 179 tests
 ```
 
 ## Limites, écrites sur la planche
