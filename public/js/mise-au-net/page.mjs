@@ -13,7 +13,7 @@
 
 import { normaliser } from '../atelier/osm-data.mjs';
 import {
-  renderPlanche, scene, axeParDefaut, STYLES, MARGIN, formatPapier,
+  renderPlanche, scene, axeParDefaut, STYLES, MARGIN, formatPapier, statistiques,
   demiEmprise, dimensionsEmprise, altitudeCentre, formeEmprise,
   pointPapierVersLocal, rotationPlan, descriptionMaquette
 } from './planche.mjs';
@@ -38,6 +38,7 @@ import {
 import {
   communeDe, quartiersDansCommune, cadrageCommune, rayonDeCommune, distanceM
 } from './cadrage.mjs';
+import { situationDepuis, renderSituation } from './situation.mjs';
 import { regleImpression } from './impression.mjs';
 import { decouperGeodata, fondGeo, fichiersGeodata } from './geodata.mjs';
 import { construireLot, lisezMoi, nomSûr, NOM_LOT } from './lot.mjs';
@@ -88,6 +89,7 @@ const etat = {
   /* cadrage : le contour communal et la vue de la carte ('pays' ou 'commune') */
   limites: null,
   commune: null,
+  quartiers: [],
   periodeCommune: null,
   vueCarte: 'pays',
   vueDefaut: null,
@@ -269,18 +271,10 @@ async function chargerSite() {
       + (donnees.warnings?.includes('RELIEF_UNAVAILABLE') ? ' · relief indisponible (courbes absentes)' : ''));
     majAxe();
   } catch (error) {
-    /* Une planche vide n'apprend rien. Si une planche est déjà à l'écran, on la
-       garde telle quelle et on dit pourquoi ; le cadre vide ne sert que de
-       dernier recours, quand il n'y a vraiment rien à montrer. */
-    const motif = `récupération impossible (${error.message})`;
-    const deja = etat.ctx?.D?.raw?.length || 0;
-    if (deja) {
-      etatSite(`Planche conservée · ${motif} · la planche affichée reste « ${etat.ctx.siteName} » `
-        + "(exemple local, aucun réseau) — ce ne sont pas les données du point demandé");
-      toast('Récupération impossible : la planche reste affichée');
-    } else {
-      empriseSeule({ motif });
-    }
+    /* Ni planche vide, ni planche figée : on pose l'emprise demandée, et la
+       planche compose le **plan de situation** de la commune du point — qui
+       change donc à chaque changement de lieu, même sans réseau. */
+    await empriseSeule({ motif: `récupération impossible (${error.message})` });
   } finally {
     etat.charger = false;
   }
@@ -565,6 +559,7 @@ async function majCadrage({ cadrer = false } = {}) {
      dit, et la carte reste le moyen de choisir un point libre. */
   const lieux = await chargerLieux();
   const quartiers = quartiersDansCommune(lieux, c, { limite: 14 });
+  etat.quartiers = quartiers;
   const choisi = { lat, lon };
   if (liste) {
     liste.innerHTML = quartiers.map(q => {
@@ -628,16 +623,19 @@ function resumeCommune(c, exact, distanceKm) {
 /* Choisir un quartier : le point s'y pose, la zone reprend une taille de
    quartier, et la planche le dit. Rien n'est chargé sans un clic sur
    « Récupérer ce site ». */
-function choisirQuartier(coordonnees, nom) {
+async function choisirQuartier(coordonnees, nom) {
   const [lat, lon] = String(coordonnees).split(',').map(Number);
   if (!Number.isFinite(lat) || !Number.isFinite(lon)) return;
   majChampsSite({ lat, lon, name: nom || '' });
   const rayon = Math.min(1500, Math.max(300, Number($('#man-radius').value) || 600));
   $('#man-radius').value = rayon;
   const resume = majZone(nom || '');
-  etatSite(`Quartier « ${nom} » retenu · ${resume.libelle} — « Récupérer ce site » charge le fond`);
+  etatSite(`Quartier « ${nom} » retenu · ${resume.libelle} — chargement du fond…`);
   majCadrage();
-  if (etat.ctx) afficher();
+  /* Choisir un quartier, c'est choisir un lieu : la planche doit suivre d'elle-
+     même. Sans données (réseau coupé, session absente), c'est le plan de
+     situation de la commune qui s'affiche — jamais la planche précédente. */
+  await chargerSite();
 }
 
 /* Chefs-lieux seulement : 8 000 points feraient une carte illisible. */
@@ -759,7 +757,7 @@ function appliquerPerimetre({ rayon = null } = {}) {
    maquette importée et tous les exports fonctionnent ; seul le fond est vide.
    C'est ce qui rend une zone d'étude possible quand le service refuse ou que
    le réseau est absent. */
-function empriseSeule({ motif = '' } = {}) {
+async function empriseSeule({ motif = '' } = {}) {
   const lat = Number($('#man-lat').value), lon = Number($('#man-lon').value);
   if (!Number.isFinite(lat) || !Number.isFinite(lon)) { etatSite('Coordonnées invalides.'); return; }
   const rayon = bornerRayon($('#man-radius').value);
@@ -771,11 +769,17 @@ function empriseSeule({ motif = '' } = {}) {
   etat.parcelle = [];
   etat.axe = null;
   majParcelle();
+  /* Le plan de situation a besoin du **bon** contour : on attend que la commune
+     du point soit connue avant de composer, sinon la planche montrerait la
+     commune précédente — exactement le défaut signalé. */
+  await majCadrage();
   appliquerContexte(ctx, `Emprise seule · ${nom} · ${Math.round(lat * 1e4) / 1e4}, ${Math.round(lon * 1e4) / 1e4}`
     + (motif ? ` · ${motif}` : '')
-    + ' · fond vide (aucune donnée OpenStreetMap), cadre, échelle et exports actifs');
+    + (etat.commune
+      ? ` · plan de situation de la commune de ${etat.commune.n} (contour GADM simplifié, non officiel)`
+      : ' · aucune donnée OpenStreetMap chargée'));
   majAxe();
-  toast('Emprise posée sans données');
+  toast('Plan de situation composé (sans données OSM)');
 }
 
 /* ─────────────────────────── import ─────────────────────────── */
@@ -1120,12 +1124,38 @@ function appliquerOptions(o) {
   $$('#man-layers .man-chip').forEach(b => b.classList.toggle('on', etat.couches[b.dataset.layer] !== false));
 }
 
+/* Ce qu'on sait dessiner d'un lieu sans une seule requête : le contour de sa
+   commune, ses localités, l'emprise. Construit à la demande, donc toujours à
+   jour — c'est ce qui manquait quand la planche restait figée. */
+function situationCourante() {
+  if (!etat.commune) return null;
+  return situationDepuis({
+    commune: etat.commune,
+    lieux: etat.quartiers || [],
+    lat: Number($('#man-lat').value),
+    lon: Number($('#man-lon').value),
+    rayon: bornerRayon($('#man-radius').value),
+    forme: formeEmprise({ shape: $('#man-shape').value })
+  });
+}
+
 function afficher() {
   if (!etat.ctx) return;
   if (!etat.axe) etat.axe = axeParDefaut(etat.ctx, etat.parcelle);
   let r;
   try {
-    r = renderPlanche(etat.ctx, options());
+    const sit = etat.ctx.sansDonnees ? situationCourante() : null;
+    if (sit) {
+      r = renderSituation(sit, {
+        paper: $('#man-paper').value, orientation: $('#man-ori').value,
+        lat: Number($('#man-lat').value), lon: Number($('#man-lon').value),
+        echelleSituation: null
+      });
+      r.stats = statistiques(scene(etat.ctx, options()), etat.parcelle);
+      r.vue = 'plan';
+    } else {
+      r = renderPlanche(etat.ctx, options());
+    }
   } catch (error) {
     statut(`Composition impossible : ${error.message}`);
     return;
@@ -1170,6 +1200,13 @@ function majArbres(stats) {
 
 function resume(r) {
   const emprise = Math.round(2 * etat.ctx.curR);
+  if (r.situation) {
+    const c = etat.commune;
+    return `Plan de situation · 1 : ${r.scale} · ${c ? `commune de ${c.n}`
+      + (c.a ? ` · ${c.a.toLocaleString('fr-FR', { maximumFractionDigits: 1 })} km²` : '') : 'commune inconnue'}`
+      + ` · emprise ${emprise} m à sa place · contour GADM simplifié, non officiel`
+      + ' · aucune donnée OpenStreetMap chargée';
+  }
   if (r.vue === 'coupe') {
     return `Coupe · 1 : ${r.scale}${r.auto ? ' (auto)' : ''} · ${Math.round(r.longueur)} m · `
       + `exagération verticale ×${r.exageration}`;
@@ -1234,7 +1271,15 @@ function choisirVue(vue, { silencieux = false } = {}) {
      deux vues, sinon on demande de cliquer sur une planche qu'on ne voit pas */
   $('#man-axe-tools').hidden = !['plan', 'coupe'].includes(etat.vue);
   $('#man-axo-tools').hidden = etat.vue !== 'axo';
-  if (!silencieux && etat.ctx) afficher();
+  if (!silencieux && etat.ctx) {
+    if (etat.ctx.sansDonnees && etat.vue !== 'plan') {
+      /* Axonométrie et coupe n'ont rien à montrer sans fond : la planche reste
+         le plan de situation, et le dire évite de croire à une panne. */
+      statut(`Vue « ${etat.vue === 'axo' ? 'axonométrie' : 'coupe'} » : aucune donnée `
+        + 'OpenStreetMap chargée — la planche reste le plan de situation.');
+    }
+    afficher();
+  }
 }
 
 /* ─────────────────────────── parcelle et axe ─────────────────────────── */
@@ -1468,6 +1513,14 @@ function masquerComparaison() {
 
 function comparer() {
   if (!etat.ctx) return;
+  if (etat.ctx.sansDonnees) {
+    /* Trois écritures d'un fond vide ne comparent rien : le dire vaut mieux
+       que d'ouvrir trois cadres blancs. */
+    toast('Comparaison impossible sans données OpenStreetMap');
+    statut('Les trois écritures comparent un fond de site : sans données chargées, '
+      + 'il n’y a rien à comparer — la planche reste le plan de situation.');
+    return;
+  }
   const boite = $('#man-compare-box');
   boite.innerHTML = ['site', 'figure-fond', 'nolli'].map(style => {
     const r = renderPlanche(etat.ctx, { ...options(), vue: 'plan', style });

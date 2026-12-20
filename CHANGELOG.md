@@ -5,6 +5,18 @@ versionnage [SemVer](https://semver.org/lang/fr/).
 
 ## [Non publié]
 
+### Corrigé — « Mise au net » : la planche suit la localité choisie (plan de situation)
+
+Signalé tel quel : « le plan affiché est figé et l'affichage d'une nouvelle localité n'est pas possible ». Exact, et c'était la conséquence directe du correctif précédent : garder la planche à l'écran plutôt que la vider la laissait **figée sur la commune précédente** dès que la récupération échouait (et, en production, elle échoue sans session étudiante).
+
+Ni vide, ni figée : quand aucune donnée OpenStreetMap n'est chargée, la planche compose désormais un **plan de situation** — le contour de la commune du point (GADM simplifié, non officiel), ses localités (GeoNames, CC BY 4.0) et l'emprise à sa taille réelle. Il change à chaque changement de lieu, sans une seule requête.
+
+- Nouveau module `public/js/mise-au-net/situation.mjs` : projection métrique locale, échelle ronde ajustée au format, placement des noms avec évitement, barre d'échelle, cartouche qui dit ce que le dessin **n'est pas**.
+- Choisir une **localité** (recherche) ou un **quartier** (pastille de la commune) relance la récupération ; en cas d'échec, la planche devient le plan de situation de la **nouvelle** commune, jamais celle d'avant.
+- Axonométrie, coupe et « comparer les trois écritures » disent qu'ils n'ont rien à montrer sans fond, au lieu d'ouvrir des cadres blancs.
+
+Mesures au navigateur (extraction forcée en échec, 503 puis 401) : El Khroub → **1 : 150 000**, 260,8 km², 6 localités ; Constantine → **1 : 100 000**, 182,9 km², 14 localités ; Béjaïa → **1 : 60 000**, 118,2 km², 12 localités ; emprise 1 200 m reportée à l'échelle (rayon 6 mm au 1 : 100 000) ; exports SVG / PDF / DXF actifs sur la planche de situation (8 ko / 13 ko / 3,6 ko) ; 0 erreur JS. Suite **1 202/1 202** (8 tests neufs dans `test/situation-commune.test.mjs`).
+
 ### Corrigé — « Mise au net » : la planche n'est plus vide
 
 Signalé tel quel : « le plan affiché est vide ». Deux causes, distinctes.

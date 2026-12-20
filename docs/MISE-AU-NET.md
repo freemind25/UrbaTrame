@@ -25,6 +25,11 @@ réclament la CAO, la 3D, le BIM et le SIG.
 
 ## Le parcours
 
+0. **À l'ouverture**, la planche est déjà composée : l'exemple local d'El Khroub
+   (1 577 objets OpenStreetMap, aucun réseau) sert de planche de démonstration, et
+   le bandeau le dit. Une page qui s'ouvre sur « Chargez un site, puis composez la
+   planche » ne montre pas ce qu'elle sait faire — et, en production, un visiteur
+   sans session étudiante n'aurait jamais rien vu d'autre (voir *Déploiement*).
 1. **Le lieu** — trois entrées, dans l'ordre qu'on veut :
    - **recherche de localité** : `/data/communes-dz.json` (GeoNames, 8 334 lieux,
      wilaya et population) ; la recherche ignore accents, casse et apostrophes
@@ -396,6 +401,35 @@ quartier ; « Vue du pays » revient à `0 0 420 470`, « Voir la commune » rec
 géométrie, le fichier livré (1 504 communes, El Khroub à 260,76 km²), les
 localités retenues (toutes dans le contour, aucune hors commune) et le cadrage.
 
+## Le plan de situation (quand rien n'est chargé)
+
+Sans données OpenStreetMap — réseau coupé, extraction refusée, ou avant tout
+chargement — la planche ne reste ni vide ni figée : elle compose un **plan de
+situation** de la commune du point choisi.
+
+Ce qu'il montre, et qui ne demande aucune requête :
+
+- le **contour de la commune** (`/data/communes-dz-limites.json`, GADM niveau 2
+  simplifié, **non officiel**) ;
+- les **localités** du répertoire GeoNames qui tombent dedans, chacune à sa place,
+  avec son nom quand il tient (les noms se décalent, et s'effacent plutôt que de
+  s'empiler) ;
+- l'**emprise d'étude à sa taille réelle** et le point choisi.
+
+L'échelle est ronde et ajustée au format : sur A3 paysage, El Khroub sort au
+**1 : 150 000** (260,8 km², 6 localités), Constantine au **1 : 100 000**
+(182,9 km², 14 localités), Béjaïa au **1 : 60 000** (118,2 km², 12 localités).
+Au 1 : 100 000, une emprise de 1 200 m fait 12 mm : elle reste lisible et garde
+sa vraie dimension. Le cartouche écrit la provenance — « contour GADM simplifié,
+non officiel · localités GeoNames (CC BY 4.0) · aucune donnée OpenStreetMap
+chargée ».
+
+Changer de lieu **change la planche** : la recherche de localité et les pastilles
+de quartiers relancent la récupération, et retombent sur le plan de situation de
+la nouvelle commune si elle échoue. Les vues axonométrie et coupe, elles, n'ont
+rien à montrer sans fond et le disent, comme la comparaison des trois écritures.
+
+
 ## Les formats : composer, voir, imprimer
 
 La série A est complète — **A4, A3, A2, A1, A0**, paysage ou portrait — et le
@@ -580,7 +614,10 @@ déploiement où l'authentification étudiante est active :
   `HttpOnly` sur la même origine) : la route s'exécute normalement.
 
 La page traduit ces codes en français plutôt que d'afficher « HTTP 401 », et
-rappelle que l'exemple local reste utilisable. En ligne, garder un rayon de
+rappelle que l'exemple local reste utilisable. Un échec de récupération **ne vide
+pas la planche** : celle qui est à l'écran y reste, avec le motif exact et la
+mention que ce ne sont pas les données du point demandé ; le cadre vide ne sert
+plus que de dernier recours, quand il n'y a vraiment rien à montrer. En ligne, garder un rayon de
 **400 à 600 m** : une extraction de 600 m a pris 27 s en local et la fonction
 Vercel est plafonnée à 60 s (`vercel.json`). Le choix du lieu, l'import, les
 trois vues et tous les exports fonctionnent, eux, **sans aucun appel réseau**.
